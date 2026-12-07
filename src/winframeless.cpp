@@ -100,6 +100,45 @@ QPoint qtLocalPosFromClient(QWidget *owner, LPARAM lParam)
                                   GET_Y_LPARAM(lParam));
 }
 
+// 缩放边缘命中：返回对应的 HT* 命中码，未命中返回 0。
+// 宽/高任一方向被固定尺寸锁定时，该方向不参与缩放。
+FramelessWindow::NativeEventResult frameResizeHitCode(const QRect &windowRect,
+                                                      int border,
+                                                      bool resizeWidth,
+                                                      bool resizeHeight,
+                                                      const QPoint &pos)
+{
+    if (!windowRect.contains(pos))
+        return 0;
+
+    const int x = pos.x();
+    const int y = pos.y();
+    const bool left = x < border;
+    const bool right = x >= windowRect.width() - border;
+    const bool top = y < border;
+    const bool bottom = y >= windowRect.height() - border;
+
+    if (resizeWidth && resizeHeight) {
+        if (left && top)
+            return HTTOPLEFT;
+        if (right && top)
+            return HTTOPRIGHT;
+        if (left && bottom)
+            return HTBOTTOMLEFT;
+        if (right && bottom)
+            return HTBOTTOMRIGHT;
+    }
+    if (resizeWidth && left)
+        return HTLEFT;
+    if (resizeWidth && right)
+        return HTRIGHT;
+    if (resizeHeight && top)
+        return HTTOP;
+    if (resizeHeight && bottom)
+        return HTBOTTOM;
+    return 0;
+}
+
 } // namespace
 #endif
 
@@ -824,6 +863,46 @@ bool FramelessWindow::nativeEvent(const QByteArray &eventType, void *message,
 }
 
 #ifdef Q_OS_WIN
+bool FramelessWindow::hitTestNonClientArea(const QPoint &localPos,
+                                           NativeEventResult *result) const
+{
+    if (m_resizable && !m_owner->isMaximized() && !m_owner->isFullScreen()) {
+        const bool resizeWidth = m_owner->minimumWidth() != m_owner->maximumWidth();
+        const bool resizeHeight = m_owner->minimumHeight() != m_owner->maximumHeight();
+        const NativeEventResult hit = frameResizeHitCode(
+                    m_owner->rect(), m_borderWidth, resizeWidth, resizeHeight,
+                    localPos);
+        if (hit) {
+            *result = hit;
+            return true;
+        }
+    }
+
+    // 最大化按钮优先于标题栏判定：命中时交给系统，Win11 悬停即弹出贴靠布局。
+    // 关闭可缩放或 Aero 后窗口不具备最大化语义，按普通客户区处理。
+    if (canMaximize() && isMaximizeButtonPoint(localPos)) {
+        *result = HTMAXBUTTON;
+        return true;
+    }
+
+    QWidget *titleBar = m_titleBar.data();
+    // 隐藏的标题栏不参与命中：其 geometry 仍在原位，不能吞掉内容区的点击。
+    // 不在宿主窗口内的标题栏无法用窗口坐标定位（setTitleBar 已警告），按未命中处理。
+    if (!titleBar || !titleBar->isVisible() || titleBar->window() != m_owner.data())
+        return false;
+
+    const QPoint titleBarPos = titleBar->mapFrom(m_owner.data(), localPos);
+    if (!titleBar->rect().contains(titleBarPos))
+        return false;
+
+    QWidget *child = titleBar->childAt(titleBarPos);
+    if (!child || isDragWidget(child)) {
+        *result = HTCAPTION;
+        return true;
+    }
+    return false;
+}
+
 bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *result)
 {
     if (!m_owner)
@@ -845,79 +924,7 @@ bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *res
         // 实际触点，会导致命中测试错乱；GET_X_LPARAM 对多显示器负坐标同样正确。
         // lParam 是屏幕物理像素，统一换算为窗口客户区的逻辑像素后再做命中。
         const QPoint localPos = qtLocalPos(msg->hwnd, m_owner, msg->lParam);
-        const QRect windowRect = m_owner->rect();
-
-        if (m_resizable && !m_owner->isMaximized() && !m_owner->isFullScreen() &&
-                windowRect.contains(localPos)) {
-            const bool resizeWidth = m_owner->minimumWidth() != m_owner->maximumWidth();
-            const bool resizeHeight = m_owner->minimumHeight() != m_owner->maximumHeight();
-            const int border = m_borderWidth;
-            const int x = localPos.x();
-            const int y = localPos.y();
-            const bool left = x < border;
-            const bool right = x >= windowRect.width() - border;
-            const bool top = y < border;
-            const bool bottom = y >= windowRect.height() - border;
-
-            if (resizeWidth && resizeHeight) {
-                if (left && top) {
-                    *result = HTTOPLEFT;
-                    return true;
-                }
-                if (right && top) {
-                    *result = HTTOPRIGHT;
-                    return true;
-                }
-                if (left && bottom) {
-                    *result = HTBOTTOMLEFT;
-                    return true;
-                }
-                if (right && bottom) {
-                    *result = HTBOTTOMRIGHT;
-                    return true;
-                }
-            }
-            if (resizeWidth && left) {
-                *result = HTLEFT;
-                return true;
-            }
-            if (resizeWidth && right) {
-                *result = HTRIGHT;
-                return true;
-            }
-            if (resizeHeight && top) {
-                *result = HTTOP;
-                return true;
-            }
-            if (resizeHeight && bottom) {
-                *result = HTBOTTOM;
-                return true;
-            }
-        }
-
-        // 最大化按钮优先于标题栏判定：命中时交给系统，Win11 悬停即弹出贴靠布局。
-        // 关闭可缩放或 Aero 后窗口不具备最大化语义，按普通客户区处理。
-        if (canMaximize() && isMaximizeButtonPoint(localPos)) {
-            *result = HTMAXBUTTON;
-            return true;
-        }
-
-        QWidget *titleBar = m_titleBar.data();
-        // 隐藏的标题栏不参与命中：其 geometry 仍在原位，不能吞掉内容区的点击。
-        // 不在宿主窗口内的标题栏无法用窗口坐标定位（setTitleBar 已警告），按未命中处理。
-        if (!titleBar || !titleBar->isVisible() || titleBar->window() != m_owner.data())
-            return false;
-
-        const QPoint titleBarPos = titleBar->mapFrom(m_owner.data(), localPos);
-        if (!titleBar->rect().contains(titleBarPos))
-            return false;
-
-        QWidget *child = titleBar->childAt(titleBarPos);
-        if (!child || isDragWidget(child)) {
-            *result = HTCAPTION;
-            return true;
-        }
-        return false;
+        return hitTestNonClientArea(localPos, result);
     }
 
     case WM_NCMOUSEMOVE:

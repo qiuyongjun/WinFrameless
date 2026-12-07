@@ -192,6 +192,9 @@ private:
     friend struct NativeHook;
 
     bool handleWindowsMessage(void *message, NativeEventResult *result);
+    // WM_NCHITTEST 的判定主体：缩放边缘 → 最大化按钮 → 标题栏拖动。
+    // 命中时写入 result 并返回 true，调用方直接交回系统处理。
+    bool hitTestNonClientArea(const QPoint &localPos, NativeEventResult *result) const;
     // 挂接/还原宿主窗口的原生窗口过程：Qt 的应用级消息过滤器收不到
     // WM_NCMOUSEMOVE 等非客户区鼠标消息，只能通过窗口过程获取。
     // 通过 SetWindowSubclass 登记：与第三方后挂接的窗口过程共存，
