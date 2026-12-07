@@ -561,8 +561,7 @@ void FramelessWindow::restoreIfCannotMaximize()
     // 最大化入口（最大化按钮、双击标题栏、Win+Up）都建立在"可缩放 + Aero"之上，
     // 两者被关闭后 toggleMaximized() 会直接返回。若窗口此时仍停在最大化状态，
     // 最大化按钮就成了死键，只能靠拖动标题栏脱身，故先还原再摘除样式位。
-    // 全屏不在此列：Qt 5 从最大化进入全屏后可能仍报告 isMaximized()，此时
-    // SC_RESTORE 会把窗口直接退出全屏；全屏有自己的退出方式，不能在这里还原。
+    // 全屏不在此列：全屏有自己的退出方式，不能在这里被 SC_RESTORE 还原。
     if (!m_owner || m_owner->isFullScreen() || !m_owner->isMaximized())
         return;
 
@@ -592,10 +591,9 @@ void FramelessWindow::applyNativeStyle()
         return;
 
     // 全屏由 Qt 5 用临时样式 + 整屏几何模拟：Qt 进出全屏时会自行改写并恢复
-    // 窗口样式，期间若从本库改动样式位，它按 WM_SIZE 同步的状态会把窗口直接
-    // 踢出全屏（CI 在 150% 缩放下必现）。因此全屏期间不触碰原生样式与 DWM
-    // 边框，只记下待补应用的开关；退出全屏后由 handleWindowStateChange()
-    // 调用本函数补应用。
+    // 窗口样式，期间从本库改动样式位会被其在退出时覆盖，也会干扰它的状态
+    // 同步。因此全屏期间不触碰原生样式与 DWM 边框，只记下待补应用的开关；
+    // 退出全屏后由 handleWindowStateChange() 调用本函数补应用。
     if (m_owner->isFullScreen()) {
         m_fullscreenStyleSkipped = true;
         return;
@@ -979,6 +977,34 @@ bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *res
         // 都不能交回默认处理——DefWindowProc 会按边框把矩形内缩约 8px。
         *result = 0;
         return true;
+
+    case WM_WINDOWPOSCHANGING: {
+        // Qt 5 用样式 + 整屏几何模拟全屏，原生尺寸按 round(逻辑屏幕 × DPR) 计算：
+        // 分数缩放下可能比物理屏幕多出 1 像素（如 683×1.5=1024.5 → 1025）。Qt 的
+        // isFullScreen_sys() 随即判定窗口不在全屏，下一次 WM_SIZE 就把它降为普通
+        // 状态（150% 显示器从最大化进入全屏时必现）。全屏期间把尺寸钳到显示器
+        // 物理矩形，保证原生几何与屏幕严格一致。
+        if (!m_owner->isFullScreen())
+            return false;
+
+        WINDOWPOS *pos = reinterpret_cast<WINDOWPOS *>(msg->lParam);
+        if (!pos || (pos->flags & SWP_NOSIZE))
+            return false;
+
+        MONITORINFO monitorInfo = {};
+        monitorInfo.cbSize = sizeof(monitorInfo);
+        const HMONITOR monitor = MonitorFromWindow(msg->hwnd,
+                                                   MONITOR_DEFAULTTONEAREST);
+        if (!GetMonitorInfoW(monitor, &monitorInfo))
+            return false;
+
+        const RECT &bounds = monitorInfo.rcMonitor;
+        pos->x = bounds.left;
+        pos->y = bounds.top;
+        pos->cx = bounds.right - bounds.left;
+        pos->cy = bounds.bottom - bounds.top;
+        return false;
+    }
 
     case WM_NCHITTEST: {
         // 用消息自带坐标而非 QCursor::pos()：触摸/笔输入时鼠标位置不反映
