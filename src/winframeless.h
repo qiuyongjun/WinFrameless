@@ -203,6 +203,9 @@ private:
     void uninstallNativeHook();
 
     void *m_hookHwnd = nullptr;
+    // 全屏期间 applyNativeStyle() 被跳过（Qt 5 用样式模拟全屏，期间改样式位
+    // 会被其 WM_SIZE 状态同步踢出全屏）；退出全屏后按此标记补应用。
+    bool m_fullscreenStyleSkipped = false;
 #endif
 
     QPointer<QWidget> m_owner;

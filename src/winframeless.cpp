@@ -563,6 +563,17 @@ void FramelessWindow::applyNativeStyle()
     if (!m_owner->internalWinId())
         return;
 
+    // 全屏由 Qt 5 用临时样式 + 整屏几何模拟：Qt 进出全屏时会自行改写并恢复
+    // 窗口样式，期间若从本库改动样式位，它按 WM_SIZE 同步的状态会把窗口直接
+    // 踢出全屏（CI 在 150% 缩放下必现）。因此全屏期间不触碰原生样式与 DWM
+    // 边框，只记下待补应用的开关；退出全屏后由 handleWindowStateChange()
+    // 调用本函数补应用。
+    if (m_owner->isFullScreen()) {
+        m_fullscreenStyleSkipped = true;
+        return;
+    }
+    m_fullscreenStyleSkipped = false;
+
     HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
     if (!hwnd)
         return;
@@ -1051,8 +1062,13 @@ void FramelessWindow::handleWindowStateChange()
     // Enter/Leave；不主动作废的话，点完最大化按钮后高亮会残留到下一次鼠标移动。
     updateMaximizeButtonHover(false);
 
-    if (!m_owner->isFullScreen())
+    if (!m_owner->isFullScreen()) {
+        // 退出全屏：补应用全屏期间被 applyNativeStyle() 跳过的 Aero/可缩放开关，
+        // 否则 Qt 恢复的是进入全屏前保存的样式，期间切换的设置会丢失。
+        if (m_fullscreenStyleSkipped)
+            applyNativeStyle();
         return;
+    }
 
     // 全屏时客户区等于整屏，不能再叠加最大化补偿，否则内容被内缩。
     ensureBaseMargins();

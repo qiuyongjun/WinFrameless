@@ -15,6 +15,7 @@
 #include <QPointer>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScreen>
 #include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -508,21 +509,48 @@ void runFullscreenScenario(QApplication &app)
     check("fullscreen clears margins",
           fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
 
-    // 全屏期间切换 Aero/可缩放：窗口必须保持全屏，且不得重新叠加最大化补偿
-    //（进入全屏前窗口处于 zoomed 状态，样式位切换会再次执行 applyNativeStyle，
-    // 若补偿逻辑漏掉 isFullScreen 判断，内容会被内缩）。
+    // 全屏期间切换 Aero/可缩放：每一步都必须保持全屏，且不得重新叠加最大化补偿。
+    // Qt 5 用临时样式模拟全屏，本库在全屏期间跳过原生样式变更、退出全屏后补应用；
+    // 任何一步被踢出全屏都会连锁导致边缘命中与边距断言失败，故逐步断言并附状态。
+    const auto reportFullscreenLoss = [fullscreenWindow](const char *stage) {
+        if (fullscreenWindow->isFullScreen())
+            return;
+        HWND h = reinterpret_cast<HWND>(fullscreenWindow->winId());
+        RECT wr = {0, 0, 0, 0};
+        GetWindowRect(h, &wr);
+        const QRect screenGeometry = fullscreenWindow->screen()->geometry();
+        std::printf("LOST %s: maximized=%d zoomed=%d window=%ldx%ld screen=%dx%d dpr=%.3f\n",
+                    stage,
+                    fullscreenWindow->isMaximized() ? 1 : 0,
+                    IsZoomed(h) ? 1 : 0,
+                    wr.right - wr.left, wr.bottom - wr.top,
+                    screenGeometry.width(), screenGeometry.height(),
+                    fullscreenWindow->devicePixelRatioF());
+    };
+
     fullscreenHelper->setResizable(false);
+    reportFullscreenLoss("resize off");
+    check("fullscreen after resize off",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
     fullscreenHelper->setAeroEnabled(false);
-    processEventsFor(50);
-    check("fullscreen survives toggles",
+    reportFullscreenLoss("aero off");
+    check("fullscreen after aero off",
           fullscreenWindow->isFullScreen() ? 1 : 0, 1);
     check("fullscreen margins stay clear",
           fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
 
     fullscreenHelper->setAeroEnabled(true);
+    reportFullscreenLoss("aero on");
+    check("fullscreen after aero on",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
     fullscreenHelper->setResizable(true);
+    reportFullscreenLoss("resize on");
+    check("fullscreen after resize on",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
+    // 负向断言：给迟到的状态同步一个处理窗口，确认没有异步踢出全屏。
     processEventsFor(50);
-    check("fullscreen survives restored toggles",
+    reportFullscreenLoss("after settle");
+    check("fullscreen survives settle",
           fullscreenWindow->isFullScreen() ? 1 : 0, 1);
     check("fullscreen margins stay clear after restore",
           fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
