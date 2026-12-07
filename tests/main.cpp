@@ -154,16 +154,14 @@ void checkPhysicalEdges(QWidget *window)
 
 } // namespace
 
-int main(int argc, char *argv[])
-{
-#ifndef Q_OS_WIN
-    Q_UNUSED(argc)
-    Q_UNUSED(argv)
-    std::printf("SKIP: WinFrameless 仅在 Windows 上生效\n");
-    return 0;
-#else
-    QApplication app(argc, argv);
+#ifdef Q_OS_WIN
+namespace {
 
+// 功能场景按入口拆分：每个场景创建自己的窗口并在结束时销毁，
+// 失败只通过 g_failures 汇总，场景之间不共享状态。
+
+void runHitTestingScenario()
+{
     QWidget window;
     window.setWindowFlags(window.windowFlags() | Qt::Window | Qt::FramelessWindowHint);
     window.resize(460, 420);
@@ -375,7 +373,10 @@ int main(int argc, char *argv[])
     check("external margins restore normal", IsZoomed(hwnd) ? 0 : 1, 1);
     check("external margins adopted",
           window.contentsMargins() == QMargins(6, 6, 6, 6) ? 1 : 0, 1);
+}
 
+void runInstallLifecycleScenario(QApplication &app)
+{
     // install()：自设窗口标志、重复调用幂等、随 owner 一起销毁。
     // helper 作为 owner 的子对象，删除窗口时必须能安全摘掉窗口过程与事件过滤器。
     QWidget *installedWindow = new QWidget;
@@ -474,7 +475,10 @@ int main(int argc, char *argv[])
           hitTest(recreateWindow, recreateMaxPos), HTMAXBUTTON);
     delete recreateWindow;
     app.processEvents();
+}
 
+void runFullscreenScenario(QApplication &app)
+{
     // 全屏：客户区等于整屏，最大化补偿必须清零；退出全屏后补偿逻辑仍能恢复。
     QWidget *fullscreenWindow = new QWidget;
     fullscreenWindow->setWindowFlags(fullscreenWindow->windowFlags() | Qt::Window
@@ -558,7 +562,10 @@ int main(int argc, char *argv[])
     });
     delete fullscreenWindow;
     app.processEvents();
+}
 
+void runDestructorScenario()
+{
     // helper 析构期间不得再通知外部：宿主通常先 delete ui、再销毁成员 helper，
     // 悬停信号若在此时发出，外部槽会访问已释放控件。制造悬停态后显式销毁
     // helper，悬停信号计数必须保持不变。
@@ -596,7 +603,10 @@ int main(int argc, char *argv[])
     delete tearHelper;
     check("no hover signal on destroy", tearHoverEvents, 1);
     delete tearWindow;
+}
 
+void runInstallContractScenario()
+{
     // 已显示窗口：install() 必须 fail-closed，不改标志、不返回实例。
     QWidget visibleWindow;
     visibleWindow.setWindowFlags(visibleWindow.windowFlags() | Qt::Window);
@@ -624,7 +634,10 @@ int main(int argc, char *argv[])
           winframeless::FramelessWindow::install(&memberWindow) == &memberHelper ? 1 : 0, 1);
     check("install completes member flags",
           (memberWindow.windowFlags() & Qt::FramelessWindowHint) ? 1 : 0, 1);
+}
 
+void runTitleBarScenario()
+{
     // TitleBar：attach 自动接管最大化按钮与悬停，点击走 maximizeRequested。
     QWidget barWindow;
     barWindow.setWindowTitle(QStringLiteral("titlebar"));
@@ -744,7 +757,10 @@ int main(int argc, char *argv[])
     plainHelper->attach(plainBar, nullptr);
     check("attach nullptr clears max button",
           plainHelper->maximizeButton() == nullptr ? 1 : 0, 1);
+}
 
+void runDialogScenario()
+{
     // QDialog：install() 不再追加 Qt::Window（它本来就是顶层窗口）；
     // 固定尺寸 + 仅关闭键的标题栏是对话框最常见的组合。
     QDialog dialog;
@@ -777,6 +793,28 @@ int main(int argc, char *argv[])
     check("dialog bar min hidden", dialogBar->minimizeButton()->isHidden() ? 1 : 0, 1);
     check("dialog bar close visible", dialogBar->closeButton()->isHidden() ? 0 : 1, 1);
     dialog.close();
+}
+
+} // namespace
+#endif
+
+int main(int argc, char *argv[])
+{
+#ifndef Q_OS_WIN
+    Q_UNUSED(argc)
+    Q_UNUSED(argv)
+    std::printf("SKIP: WinFrameless 仅在 Windows 上生效\n");
+    return 0;
+#else
+    QApplication app(argc, argv);
+
+    runHitTestingScenario();
+    runInstallLifecycleScenario(app);
+    runFullscreenScenario(app);
+    runDestructorScenario();
+    runInstallContractScenario();
+    runTitleBarScenario();
+    runDialogScenario();
 
     std::printf("%s (%d failure)\n", g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
