@@ -502,17 +502,6 @@ void runFullscreenScenario(QApplication &app)
     check("maximized margins before fullscreen",
           fullscreenWindow->contentsMargins() != QMargins() ? 1 : 0, 1);
 
-    fullscreenWindow->showFullScreen();
-    spinUntil([fullscreenWindow]() { return fullscreenWindow->isFullScreen(); });
-    spinUntil([fullscreenWindow]() {
-        return fullscreenWindow->contentsMargins() == QMargins();
-    });
-    check("fullscreen clears margins",
-          fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
-
-    // 全屏期间切换 Aero/可缩放：每一步都必须保持全屏，且不得重新叠加最大化补偿。
-    // Qt 5 用临时样式模拟全屏，本库在全屏期间跳过原生样式变更、退出全屏后补应用；
-    // 任何一步被踢出全屏都会连锁导致边缘命中与边距断言失败，故逐步断言并附状态。
     const auto reportFullscreenLoss = [fullscreenWindow](const char *stage) {
         if (fullscreenWindow->isFullScreen())
             return;
@@ -534,6 +523,26 @@ void runFullscreenScenario(QApplication &app)
                     fullscreenWindow->devicePixelRatioF());
     };
 
+    fullscreenWindow->showFullScreen();
+    reportFullscreenLoss("show call");
+    check("fullscreen right after show",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
+    spinUntil([fullscreenWindow]() { return fullscreenWindow->isFullScreen(); });
+    reportFullscreenLoss("entry events");
+    check("fullscreen after entry events",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
+    spinUntil([fullscreenWindow]() {
+        return fullscreenWindow->contentsMargins() == QMargins();
+    });
+    reportFullscreenLoss("entry settle");
+    check("fullscreen after entry settle",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
+    check("fullscreen clears margins",
+          fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
+
+    // 全屏期间切换 Aero/可缩放：每一步都必须保持全屏，且不得重新叠加最大化补偿。
+    // Qt 5 用临时样式模拟全屏，本库在全屏期间跳过原生样式变更、退出全屏后补应用；
+    // 任何一步被踢出全屏都会连锁导致边缘命中与边距断言失败，故逐步断言并附状态。
     fullscreenHelper->setResizable(false);
     reportFullscreenLoss("resize off");
     check("fullscreen after resize off",
