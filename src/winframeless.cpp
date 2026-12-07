@@ -139,6 +139,37 @@ FramelessWindow::NativeEventResult frameResizeHitCode(const QRect &windowRect,
     return 0;
 }
 
+// 系统最大化时被推到工作区外的缩放边框厚度：物理像素折算为逻辑像素。
+// 失败返回 false，调用方保持现有边距不变。
+bool maximizedFrameMargins(HWND hwnd, unsigned int dpi, qreal scale,
+                           QMargins *frames)
+{
+    // WM_DPICHANGED 已给出新 DPI 时直接用，否则查窗口所在显示器，
+    // 保证框架厚度（物理像素）与换算用的缩放因子处于同一 DPI 空间。
+    const UINT windowDpi = dpi > 0 ? dpi : dpiOfWindow(hwnd);
+
+    RECT frame = {0, 0, 0, 0};
+    const DWORD frameStyle = WS_OVERLAPPEDWINDOW & ~WS_CAPTION;
+    AdjustWindowRectExForDpiFn adjustForDpi = resolveAdjustWindowRectExForDpi();
+    const BOOL adjusted = (adjustForDpi && windowDpi > 0)
+            ? adjustForDpi(&frame, frameStyle, FALSE, 0, windowDpi)
+            : AdjustWindowRectEx(&frame, frameStyle, FALSE, 0);
+    if (!adjusted)
+        return false;
+
+    // 系统 DPI 只用于计算物理边框厚度；物理像素换算成 Qt 逻辑像素必须用
+    // 窗口实际 DPR——QT_SCALE_FACTOR 或 Qt 5 未开启高 DPI 缩放时，DPR 与
+    // 系统 DPI/96 并不相等。老系统无 GetDpiForWindow 且 WM_DPICHANGED 未
+    // 给出 DPI 时，帧尺寸来自按 System DPI 计算的 AdjustWindowRectEx，
+    // 与窗口实际 DPI 不完全一致，仅作近似。
+    *frames = QMargins(
+        qRound(qAbs(static_cast<qreal>(frame.left)) / scale),
+        qRound(qAbs(static_cast<qreal>(frame.top)) / scale),
+        qRound(qAbs(static_cast<qreal>(frame.right)) / scale),
+        qRound(qAbs(static_cast<qreal>(frame.bottom)) / scale));
+    return true;
+}
+
 } // namespace
 #endif
 
@@ -614,30 +645,11 @@ void FramelessWindow::updateMaximizedMargins(bool maximized, unsigned int dpi)
         if (!hwnd)
             return;
 
-        // WM_DPICHANGED 已给出新 DPI 时直接用，否则查窗口所在显示器，
-        // 保证框架厚度（物理像素）与换算用的缩放因子处于同一 DPI 空间。
-        const UINT windowDpi = dpi > 0 ? dpi : dpiOfWindow(hwnd);
-
-        RECT frame = {0, 0, 0, 0};
-        const DWORD frameStyle = WS_OVERLAPPEDWINDOW & ~WS_CAPTION;
-        AdjustWindowRectExForDpiFn adjustForDpi = resolveAdjustWindowRectExForDpi();
-        const BOOL adjusted = (adjustForDpi && windowDpi > 0)
-                ? adjustForDpi(&frame, frameStyle, FALSE, 0, windowDpi)
-                : AdjustWindowRectEx(&frame, frameStyle, FALSE, 0);
-        if (!adjusted)
+        QMargins frames;
+        if (!maximizedFrameMargins(hwnd, dpi, m_owner->devicePixelRatioF(),
+                                   &frames)) {
             return;
-
-        // 系统 DPI 只用于计算物理边框厚度；物理像素换算成 Qt 逻辑像素必须用
-        // 窗口实际 DPR——QT_SCALE_FACTOR 或 Qt 5 未开启高 DPI 缩放时，DPR 与
-        // 系统 DPI/96 并不相等。老系统无 GetDpiForWindow 且 WM_DPICHANGED 未
-        // 给出 DPI 时，帧尺寸来自按 System DPI 计算的 AdjustWindowRectEx，
-        // 与窗口实际 DPI 不完全一致，仅作近似。
-        const qreal scale = m_owner->devicePixelRatioF();
-        const QMargins frames(
-            qRound(qAbs(static_cast<qreal>(frame.left)) / scale),
-            qRound(qAbs(static_cast<qreal>(frame.top)) / scale),
-            qRound(qAbs(static_cast<qreal>(frame.right)) / scale),
-            qRound(qAbs(static_cast<qreal>(frame.bottom)) / scale));
+        }
 
         if (!m_maximizedMarginsApplied || m_frames != frames) {
             m_frames = frames;
