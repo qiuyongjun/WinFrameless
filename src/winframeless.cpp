@@ -533,7 +533,9 @@ void FramelessWindow::restoreIfCannotMaximize()
     // 最大化入口（最大化按钮、双击标题栏、Win+Up）都建立在"可缩放 + Aero"之上，
     // 两者被关闭后 toggleMaximized() 会直接返回。若窗口此时仍停在最大化状态，
     // 最大化按钮就成了死键，只能靠拖动标题栏脱身，故先还原再摘除样式位。
-    if (!m_owner || !m_owner->isMaximized())
+    // 全屏不在此列：Qt 5 从最大化进入全屏后可能仍报告 isMaximized()，此时
+    // SC_RESTORE 会把窗口直接退出全屏；全屏有自己的退出方式，不能在这里还原。
+    if (!m_owner || m_owner->isFullScreen() || !m_owner->isMaximized())
         return;
 
 #ifdef Q_OS_WIN
