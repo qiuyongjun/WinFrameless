@@ -139,34 +139,6 @@ FramelessWindow::NativeEventResult frameResizeHitCode(const QRect &windowRect,
     return 0;
 }
 
-// 临时诊断（WINFRAMELESS_TRACE=1）：输出原生消息与窗口状态时序，
-// 用于定位全屏状态在 CI 上被 Qt 5 回推为普通状态的触发点。
-bool traceEnabled()
-{
-    static const bool enabled = qEnvironmentVariableIsSet("WINFRAMELESS_TRACE");
-    return enabled;
-}
-
-void traceWindowEvent(const char *what, HWND hwnd, WPARAM wParam,
-                      const QWidget *owner)
-{
-    if (!traceEnabled())
-        return;
-
-    RECT rect = {0, 0, 0, 0};
-    if (hwnd)
-        GetWindowRect(hwnd, &rect);
-    qWarning("WFTRACE %s wp=%llu fs=%d max=%d zoomed=%d rect=%ld,%ld %ldx%ld",
-             what,
-             static_cast<unsigned long long>(wParam),
-             owner && owner->isFullScreen() ? 1 : 0,
-             owner && owner->isMaximized() ? 1 : 0,
-             hwnd && IsZoomed(hwnd) ? 1 : 0,
-             static_cast<long>(rect.left), static_cast<long>(rect.top),
-             static_cast<long>(rect.right - rect.left),
-             static_cast<long>(rect.bottom - rect.top));
-}
-
 // 系统最大化时被推到工作区外的缩放边框厚度：物理像素折算为逻辑像素。
 // 失败返回 false，调用方保持现有边距不变。
 bool maximizedFrameMargins(HWND hwnd, unsigned int dpi, qreal scale,
@@ -961,14 +933,6 @@ bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *res
 
     MSG *msg = reinterpret_cast<MSG *>(message);
 
-    if (msg->message == WM_SIZE || msg->message == WM_WINDOWPOSCHANGED
-            || msg->message == WM_DPICHANGED) {
-        const char *name = msg->message == WM_SIZE ? "WM_SIZE"
-                : msg->message == WM_WINDOWPOSCHANGED ? "WM_WINDOWPOSCHANGED"
-                                                      : "WM_DPICHANGED";
-        traceWindowEvent(name, msg->hwnd, msg->wParam, m_owner);
-    }
-
     switch (msg->message) {
     case WM_NCCALCSIZE:
         // 返回 0 且不改写矩形即"客户区等于窗口矩形"，这正是无边框方案要的效果：
@@ -1146,10 +1110,6 @@ void FramelessWindow::handleEvent(QEvent *event)
 
     switch (event->type()) {
     case QEvent::WindowStateChange:
-        traceWindowEvent("WindowStateChange",
-                         m_owner ? reinterpret_cast<HWND>(m_owner->internalWinId())
-                                 : nullptr,
-                         0, m_owner);
         handleWindowStateChange();
         break;
     case QEvent::WinIdChange:

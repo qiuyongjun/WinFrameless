@@ -502,6 +502,8 @@ void runFullscreenScenario(QApplication &app)
     check("maximized margins before fullscreen",
           fullscreenWindow->contentsMargins() != QMargins() ? 1 : 0, 1);
 
+    // 全屏状态一旦意外丢失，后续断言会连锁失败；这里在关键节点输出现场
+    //（窗口/QWindow 几何、DPI、最大化与原生 zoom 状态），只在失败时打印。
     const auto reportFullscreenLoss = [fullscreenWindow](const char *stage) {
         if (fullscreenWindow->isFullScreen())
             return;

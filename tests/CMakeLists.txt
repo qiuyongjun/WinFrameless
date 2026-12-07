@@ -13,5 +13,5 @@ foreach(_scale 1.5 2)
     add_test(NAME winframeless-tests-scale-${_suffix} COMMAND WinFramelessTests)
     set_tests_properties(winframeless-tests-scale-${_suffix} PROPERTIES
         ENVIRONMENT
-        "WINFRAMELESS_TRACE=1;QT_LOGGING_TO_CONSOLE=1;QT_SCALE_FACTOR=${_scale};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough;QT_ENABLE_HIGHDPI_SCALING=1")
+        "QT_SCALE_FACTOR=${_scale};QT_SCALE_FACTOR_ROUNDING_POLICY=PassThrough;QT_ENABLE_HIGHDPI_SCALING=1")
 endforeach()
