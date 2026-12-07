@@ -19,6 +19,7 @@
 #include <QThread>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWindow>
 
 #include <cstdio>
 
@@ -354,8 +355,8 @@ void runHitTestingScenario()
     check("margins restored", window.contentsMargins() == QMargins() ? 1 : 0, 1);
 
     // 绕过 helper 直接改边距：最大化补偿必须叠加在当前值之上，还原时以它为基线。
-    // 先恢复可缩放：关闭状态下 WS_MAXIMIZEBOX 已被摘除，SC_MAXIMIZE 不会生效，
-    // 此后的断言会在"其实没有最大化"的情况下误通过。
+    // 先恢复可缩放：确保下面的最大化验证的是能力开启状态下的正常路径
+    //（直接 SC_MAXIMIZE 并不受 WS_MAXIMIZEBOX 门控，无法代表"能否最大化"）。
     helper.setResizable(true);
     window.setContentsMargins(6, 6, 6, 6);
     SendMessage(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
@@ -518,12 +519,17 @@ void runFullscreenScenario(QApplication &app)
         HWND h = reinterpret_cast<HWND>(fullscreenWindow->winId());
         RECT wr = {0, 0, 0, 0};
         GetWindowRect(h, &wr);
-        const QRect screenGeometry = fullscreenWindow->screen()->geometry();
-        std::printf("LOST %s: maximized=%d zoomed=%d window=%ldx%ld screen=%dx%d dpr=%.3f\n",
+        QWindow *win = fullscreenWindow->windowHandle();
+        const QRect screenGeometry =
+                (win ? win->screen() : QGuiApplication::primaryScreen())->geometry();
+        const QRect windowGeometry = win ? win->geometry() : QRect();
+        std::printf("LOST %s: maximized=%d zoomed=%d window=%ldx%ld logical=%dx%d"
+                    " screen=%dx%d dpr=%.3f\n",
                     stage,
                     fullscreenWindow->isMaximized() ? 1 : 0,
                     IsZoomed(h) ? 1 : 0,
                     wr.right - wr.left, wr.bottom - wr.top,
+                    windowGeometry.width(), windowGeometry.height(),
                     screenGeometry.width(), screenGeometry.height(),
                     fullscreenWindow->devicePixelRatioF());
     };
@@ -588,6 +594,54 @@ void runFullscreenScenario(QApplication &app)
     spinUntil([fullscreenWindow]() {
         return IsZoomed(reinterpret_cast<HWND>(fullscreenWindow->winId())) == FALSE;
     });
+
+    // 回归：全屏内关闭 Aero/可缩放，保持关闭状态直接退出全屏。
+    // Qt 会恢复进入全屏前保存的样式位，库必须在退出时补应用关闭状态，
+    // 否则窗口会带着可缩放/最大化能力返回普通状态。
+    fullscreenWindow->showFullScreen();
+    spinUntil([fullscreenWindow]() { return fullscreenWindow->isFullScreen(); });
+    fullscreenHelper->setResizable(false);
+    fullscreenHelper->setAeroEnabled(false);
+    processEventsFor(50);
+    check("second fullscreen survives toggles",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
+
+    fullscreenWindow->showNormal();
+    spinUntil([fullscreenWindow]() {
+        return !fullscreenWindow->isFullScreen() && !fullscreenWindow->isMaximized();
+    });
+    const HWND exitedHwnd = reinterpret_cast<HWND>(fullscreenWindow->winId());
+    const LONG_PTR disabledStyle = GetWindowLongPtr(exitedHwnd, GWL_STYLE);
+    check("disabled exit drops thick frame",
+          (disabledStyle & WS_THICKFRAME) ? 1 : 0, 0);
+    check("disabled exit drops max box",
+          (disabledStyle & WS_MAXIMIZEBOX) ? 1 : 0, 0);
+    check("disabled exit drops caption",
+          (disabledStyle & WS_CAPTION) ? 1 : 0, 0);
+    check("disabled exit margins clear",
+          fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
+
+    // 最大化能力：直接 SC_MAXIMIZE 即便缺少 WS_MAXIMIZEBOX 也可能生效（实测
+    // 会最大化），不能作为探针；用户侧入口受样式位门控，库侧入口则由
+    // toggleMaximized() 的 canMaximize() 判断拦截，这里验证后者无效。
+    fullscreenHelper->toggleMaximized();
+    processEventsFor(100);
+    check("disabled exit cannot maximize", IsZoomed(exitedHwnd) ? 1 : 0, 0);
+
+    // 关闭状态不得粘滞：重新开启后样式位与最大化能力恢复。
+    fullscreenHelper->setAeroEnabled(true);
+    fullscreenHelper->setResizable(true);
+    const LONG_PTR reenabledStyle = GetWindowLongPtr(exitedHwnd, GWL_STYLE);
+    check("re-enable restores thick frame",
+          (reenabledStyle & WS_THICKFRAME) ? 1 : 0, 1);
+    check("re-enable restores max box",
+          (reenabledStyle & WS_MAXIMIZEBOX) ? 1 : 0, 1);
+    fullscreenHelper->toggleMaximized();
+    const bool reenabledZoomed =
+            spinUntil([exitedHwnd]() { return IsZoomed(exitedHwnd) != FALSE; });
+    check("re-enable can maximize", reenabledZoomed ? 1 : 0, 1);
+    SendMessage(exitedHwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+    spinUntil([exitedHwnd]() { return IsZoomed(exitedHwnd) == FALSE; });
     delete fullscreenWindow;
     app.processEvents();
 }
