@@ -67,7 +67,8 @@ public:
     Q_REQUIRED_RESULT static FramelessWindow *install(QWidget *window);
 
     // 注册调用方提供的标题栏控件，库不会创建 UI。titleBar 必须是宿主窗口内的
-    // QWidget，其空白区域与 QLabel 会成为拖动/双击最大化区域，通常放在窗口顶部。
+    // QWidget，其空白区域与纯展示 QLabel 会成为拖动/双击最大化区域（允许鼠标
+    // 选择文本或点击链接的标签保持交互），通常放在窗口顶部。
     // 若标题栏是 winframeless::TitleBar，会自动接管它的最大化按钮与悬停反馈；
     // 普通标题栏保留手动 setMaximizeButton() 设置的按钮。
     void attach(QWidget *titleBar);
@@ -97,6 +98,7 @@ public:
     void addDragWidget(QWidget *widget);
 
     // 自动把标题栏中的纯展示控件（QLabel）视为拖动区，交互控件（按钮等）保持可点击。
+    // 允许鼠标选择文本或点击链接的 QLabel 视为交互控件，不参与自动拖动。
     // 默认开启；需要完全手动控制命中区域时可关闭。
     void setAutoDetectDragWidgets(bool enabled);
     bool autoDetectDragWidgets() const { return m_autoDetectDragWidgets; }
@@ -192,11 +194,12 @@ private:
     bool handleWindowsMessage(void *message, NativeEventResult *result);
     // 挂接/还原宿主窗口的原生窗口过程：Qt 的应用级消息过滤器收不到
     // WM_NCMOUSEMOVE 等非客户区鼠标消息，只能通过窗口过程获取。
+    // 通过 SetWindowSubclass 登记：与第三方后挂接的窗口过程共存，
+    // 卸载时只摘除本库的登记。
     void installNativeHook();
     void uninstallNativeHook();
 
     void *m_hookHwnd = nullptr;
-    void *m_oldWndProc = nullptr;
 #endif
 
     QPointer<QWidget> m_owner;

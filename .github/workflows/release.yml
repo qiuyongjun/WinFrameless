@@ -1,6 +1,8 @@
 name: Release
 
-# 推送 v* tag 即发布：Release 正文从 CHANGELOG 中对应版本章节生成。
+# 推送 v* tag 即发布，但发布前必须先跑完同一提交的 Windows CI（构建、ctest、
+# find_package 消费验证、qmake 演示），任一失败都不创建 Release。随后校验
+# tag、头文件与 CHANGELOG 的版本号一致，避免把未验证或标错版本的提交发出去。
 on:
   push:
     tags:
@@ -10,11 +12,32 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: Build and test
+    uses: ./.github/workflows/windows.yml
+
   release:
     name: Publish GitHub release
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify tag, header and CHANGELOG versions
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          major=$(sed -n 's/^#define WINFRAMELESS_VERSION_MAJOR \([0-9][0-9]*\)$/\1/p' src/winframeless.h)
+          minor=$(sed -n 's/^#define WINFRAMELESS_VERSION_MINOR \([0-9][0-9]*\)$/\1/p' src/winframeless.h)
+          patch=$(sed -n 's/^#define WINFRAMELESS_VERSION_PATCH \([0-9][0-9]*\)$/\1/p' src/winframeless.h)
+          header_version="${major}.${minor}.${patch}"
+          if [ "$header_version" != "$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match header version ${header_version}"
+            exit 1
+          fi
+          if ! grep -qF "## [${version}]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md is missing the '## [${version}]' section"
+            exit 1
+          fi
 
       # tag 去掉前缀 v 即 CHANGELOG 的版本号；截取到下一个 "## [" 为止。
       - name: Extract release notes
@@ -26,7 +49,8 @@ jobs:
             printing { print }
           ' CHANGELOG.md > release-notes.md
           if [ ! -s release-notes.md ]; then
-            printf 'Release %s\n' "$GITHUB_REF_NAME" > release-notes.md
+            echo "::error::no release notes extracted for ${GITHUB_REF_NAME}"
+            exit 1
           fi
 
       - name: Create or update release

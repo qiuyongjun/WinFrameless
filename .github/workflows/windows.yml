@@ -1,8 +1,16 @@
 name: Windows
 
+# 标签推送由 release.yml 通过 workflow_call 复用（发布前先跑完本工作流），
+# 直接触发只覆盖分支与 PR，避免同一提交因 tag 推送重复跑两遍。
 on:
   push:
+    branches:
+      - '**'
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
@@ -17,21 +25,26 @@ jobs:
       # 找不到 DLL（0xc0000135）这类问题必须有回归。
       # Debug 轮次让 Q_ASSERT 与调试构造的差异暴露出来，Release 单轮覆盖不到。
       # 注意 shared 必须带引号：YAML 会把裸 ON/OFF 解析成布尔值。
+      # qt_major 显式传给 WINFRAMELESS_QT_VERSION，并在配置后校验实际解析结果。
       matrix:
         include:
           - qt: '6.9.3'
+            qt_major: '6'
             arch: win64_msvc2022_64
             shared: 'OFF'
             build_type: 'Release'
           - qt: '6.9.3'
+            qt_major: '6'
             arch: win64_msvc2022_64
             shared: 'ON'
             build_type: 'Release'
           - qt: '6.9.3'
+            qt_major: '6'
             arch: win64_msvc2022_64
             shared: 'OFF'
             build_type: 'Debug'
           - qt: '5.15.2'
+            qt_major: '5'
             arch: win64_msvc2019_64
             shared: 'OFF'
             build_type: 'Release'
@@ -53,7 +66,26 @@ jobs:
       # 直接使用仓库里的 msvc 预设：本地用户与 CI 走同一条配置路径，
       # 预设漂移（变量名、生成器、构建目录）会在 CI 立刻暴露，而不是等用户踩到。
       - name: Configure
-        run: cmake --preset msvc -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+        run: cmake --preset msvc -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DWINFRAMELESS_QT_VERSION=${{ matrix.qt_major }}
+
+      # 镜像里同时存在多套 Qt 时，只看 CMAKE_PREFIX_PATH 无法证明实际链接的
+      # 是哪一版（曾出现 Qt 5 配置实际解析到 Qt 6）。强制主版本必须在缓存中
+      # 如实生效，选择逻辑一旦漂移 CI 立即失败。
+      - name: Verify resolved Qt major version
+        shell: pwsh
+        run: |
+          $cacheLine = Select-String -Path build/msvc/CMakeCache.txt `
+            -Pattern '^WINFRAMELESS_QT_MAJOR:INTERNAL=(\d)$'
+          if (-not $cacheLine) {
+            Write-Host "::error::WINFRAMELESS_QT_MAJOR missing from build/msvc/CMakeCache.txt"
+            exit 1
+          }
+          $resolved = $cacheLine.Matches[0].Groups[1].Value
+          if ($resolved -ne '${{ matrix.qt_major }}') {
+            Write-Host "::error::Resolved Qt major $resolved, expected ${{ matrix.qt_major }}"
+            exit 1
+          }
+          Write-Host "Resolved Qt major $resolved as expected"
 
       - name: Build library, tests and demo
         shell: pwsh
@@ -72,6 +104,18 @@ jobs:
 
       - name: Run tests
         run: ctest --preset msvc
+
+      # 安装到临时前缀，再由独立工程通过 find_package 消费：验证 install 规则、
+      # 导出目标与公开头文件在"只拿到安装包"的场景下完整可用。漏装头文件、
+      # 导出目标漂移这类问题，只有这一层能发现。消费工程只构建不运行，
+      # 共享库轮次不需要处理运行期 DLL 搜索路径。
+      - name: Verify find_package consumer
+        run: |
+          cmake --install build/msvc --prefix stage
+          cmake -S tests/consumer -B build-consumer -G Ninja `
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} `
+            "-DCMAKE_PREFIX_PATH=${{ github.workspace }}/stage;$env:QT_ROOT_DIR"
+          cmake --build build-consumer
 
       # 演示程序另走 qmake：.pri 与 CMakeLists 是两份独立配置，只测 CMake
       # 会让 qmake 用户拿到坏掉的集成入口。

@@ -12,6 +12,8 @@ ctest --test-dir build -C Release --output-on-failure
   （Windows CI 的 `windows-latest` 满足；纯 SSH 会话不行）。
 - qmake 路径也要能构建：`cd examples/demo && qmake demo.pro && nmake`。
   `.pri` 与 `CMakeLists.txt` 是两份独立配置，只改一份会让另一条路径失效。
+- 安装后接入由独立工程验证：`cmake --install build --prefix stage` 之后配置并
+  构建 `tests/consumer`（只依赖导出的包，不引用源码树；CI 每轮都会执行）。
 
 ## 兼容性底线
 
@@ -40,6 +42,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 - [ ] `ctest` 全绿
 - [ ] CMake 与 qmake 两条路径都能构建
+- [ ] 安装后 `tests/consumer` 能通过 `find_package` 构建（CI 会覆盖）
 - [ ] Qt 5 与 Qt 6 至少各编译过一次（CI 会覆盖）
 - [ ] 新增/变更的行为有对应断言或回归清单条目
 - [ ] 文档与实现一致

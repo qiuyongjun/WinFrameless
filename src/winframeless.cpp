@@ -5,13 +5,17 @@
 #include <QDebug>
 #include <QEvent>
 #include <QLabel>
+#include <QTextBlock>
+#include <QTextDocument>
 #include <QTimer>
 #include <QWidget>
+#include <QtMath>
 
 // 系统头文件必须位于命名空间之外：否则 Win32 声明会被包进 winframeless，
 // 同一编译单元后续任何需要全局 Windows 声明的头文件都会编译失败。
 #ifdef Q_OS_WIN
 #include <Windows.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <windowsx.h>
 #endif
@@ -21,6 +25,9 @@ namespace winframeless {
 #ifdef Q_OS_WIN
 
 namespace {
+
+// SetWindowSubclass 的登记 ID：同一窗口由本库只登记一次，值仅在本库内区分用。
+const UINT_PTR kWinFramelessSubclassId = 0x5746; // 'WF'
 
 // Qt 5.11.1 的 nativeEvent 参数是 MSG* 的指针，其余版本直接是 MSG*。
 MSG *windowsMessage(void *message)
@@ -68,10 +75,12 @@ UINT dpiOfWindow(HWND hwnd)
 // 各自的原点（副屏逻辑原点并不等于物理原点除以 DPR），直接缩放全局坐标在
 // 原点非零、缩放不同的屏幕上会出现偏移。因此先用 ScreenToClient 把消息坐标
 // 转为客户区物理像素，再按窗口自身 DPR 换算为逻辑像素。
+// 换算必须向下取整：客户区最后一个物理像素（200% 下即 x = 2W-1）除以 DPR
+// 恰为 W-0.5，四舍五入会得到 W，落到窗口矩形之外，右侧/底部边缘失去缩放命中。
 QPoint qtLocalPosFromPhysical(QWidget *owner, int x, int y)
 {
     const qreal dpr = owner->devicePixelRatioF();
-    return QPoint(qRound(x / dpr), qRound(y / dpr));
+    return QPoint(qFloor(x / dpr), qFloor(y / dpr));
 }
 
 // 非客户区鼠标消息与 WM_NCHITTEST 的 lParam 都是屏幕物理像素。
@@ -93,6 +102,30 @@ QPoint qtLocalPosFromClient(QWidget *owner, LPARAM lParam)
 
 } // namespace
 #endif
+
+namespace {
+
+// QLabel 默认自带 LinksAccessibleByMouse，但纯文本标签并没有可点击内容：
+// 只有文本实际包含锚点时才需要保留鼠标交互，否则普通标题标签会失去拖动。
+bool labelHasClickableLink(const QLabel *label)
+{
+    if (label->textFormat() == Qt::PlainText)
+        return false;
+    if (!label->text().contains(QLatin1String("<a"), Qt::CaseInsensitive))
+        return false;
+
+    QTextDocument doc;
+    doc.setHtml(label->text());
+    for (QTextBlock block = doc.begin(); block.isValid(); block = block.next()) {
+        for (QTextBlock::iterator it = block.begin(); !it.atEnd(); ++it) {
+            if (it.fragment().charFormat().isAnchor())
+                return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
 
 // 构造时即以 owner 为 QObject 父对象：install() 与成员写法共用同一套持有语义，
 // install() 也能通过 findChild 识别已存在的实例，避免重复挂接窗口过程。
@@ -214,8 +247,10 @@ void FramelessWindow::wireTitleBar(QWidget *titleBar)
     if (m_wiredTitleBar.data() == titleBar)
         return;
 
-    // 换标题栏时断开旧 TitleBar 的接线，避免旧控件仍能触发最大化。
+    // 换标题栏时先复位旧 TitleBar 的悬停视觉，再断开接线：旧控件若仍存在，
+    // 断开后收不到后续复位通知，高亮会一直残留。
     if (TitleBar *oldBar = qobject_cast<TitleBar *>(m_wiredTitleBar.data())) {
+        oldBar->setMaximizeButtonHovered(false);
         disconnect(this, nullptr, oldBar, nullptr);
         disconnect(oldBar, nullptr, this, nullptr);
     }
@@ -613,9 +648,19 @@ bool FramelessWindow::isDragWidget(QWidget *widget) const
     }
 
     // 自动模式只接管纯展示控件（QLabel），避免标题栏上的自定义交互控件被误判。
+    // 允许鼠标选择文本的标签需要接收鼠标事件；含可点击链接的标签同理——
+    // 一旦返回 HTCAPTION，文字就选不中、链接也点不动。
     for (QWidget *current = widget; current; current = current->parentWidget()) {
-        if (qobject_cast<QLabel *>(current))
+        if (QLabel *label = qobject_cast<QLabel *>(current)) {
+            const Qt::TextInteractionFlags flags = label->textInteractionFlags();
+            if (flags.testFlag(Qt::TextSelectableByMouse))
+                return false;
+            if (flags.testFlag(Qt::LinksAccessibleByMouse)
+                    && labelHasClickableLink(label)) {
+                return false;
+            }
             return true;
+        }
     }
     return false;
 }
@@ -1032,37 +1077,43 @@ bool FramelessWindow::eventFilter(QObject *watched, QEvent *event)
 
 struct NativeHook
 {
-    static LRESULT CALLBACK windowProc(HWND hwnd, UINT message,
-                                      WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK subclassProc(HWND hwnd, UINT message, WPARAM wParam,
+                                         LPARAM lParam, UINT_PTR id,
+                                         DWORD_PTR refData);
 };
 
-LRESULT CALLBACK NativeHook::windowProc(HWND hwnd, UINT message,
-                                                       WPARAM wParam, LPARAM lParam)
+// 子类链由系统维护：第三方在本库之后用 SetWindowLongPtr 挂接窗口过程时，
+// 其过程只是包在子类链外层；本库回调里调用的 DefSubclassProc 只会继续沿链
+// 向下，不会反向调回第三方，因此不存在"本库→第三方→本库"的回调环。
+// RemoveWindowSubclass 也只摘除本库的登记，第三方后挂接的过程保持原样。
+LRESULT CALLBACK NativeHook::subclassProc(HWND hwnd, UINT message, WPARAM wParam,
+                                          LPARAM lParam, UINT_PTR id,
+                                          DWORD_PTR refData)
 {
-    FramelessWindow *self = static_cast<FramelessWindow *>(
-            GetPropW(hwnd, L"WinFrameless.Instance"));
-    if (!self)
-        return DefWindowProcW(hwnd, message, wParam, lParam);
+    FramelessWindow *self = reinterpret_cast<FramelessWindow *>(refData);
+    if (self) {
+        MSG msg;
+        msg.hwnd = hwnd;
+        msg.message = message;
+        msg.wParam = wParam;
+        msg.lParam = lParam;
+        msg.time = 0;
+        msg.pt.x = 0;
+        msg.pt.y = 0;
 
-    MSG msg;
-    msg.hwnd = hwnd;
-    msg.message = message;
-    msg.wParam = wParam;
-    msg.lParam = lParam;
-    msg.time = 0;
-    msg.pt.x = 0;
-    msg.pt.y = 0;
-
-    FramelessWindow::NativeEventResult result = 0;
-    if (self->handleWindowsMessage(&msg, &result))
-        return static_cast<LRESULT>(result);
-
-    // 旧过程可能取不到（见 installNativeHook 的自调用防护），此时退回默认过程。
-    if (self->m_oldWndProc) {
-        return CallWindowProcW(reinterpret_cast<WNDPROC>(self->m_oldWndProc),
-                               hwnd, message, wParam, lParam);
+        FramelessWindow::NativeEventResult result = 0;
+        if (self->handleWindowsMessage(&msg, &result))
+            return static_cast<LRESULT>(result);
     }
-    return DefWindowProcW(hwnd, message, wParam, lParam);
+
+    if (message == WM_NCDESTROY) {
+        // 原生窗口销毁后子类链随之失效；清掉跟踪，Qt 重建句柄后可重新挂接。
+        if (self && self->m_hookHwnd == hwnd)
+            self->m_hookHwnd = nullptr;
+        RemoveWindowSubclass(hwnd, &NativeHook::subclassProc, id);
+    }
+
+    return DefSubclassProc(hwnd, message, wParam, lParam);
 }
 
 void FramelessWindow::installNativeHook()
@@ -1074,8 +1125,7 @@ void FramelessWindow::installNativeHook()
     if (!hwnd)
         return;
 
-    // 一个窗口只允许一个 helper 接管：属性已被别的实例占用时再挂接，会让两个
-    // 窗口过程互相回调形成死循环，这里直接放弃并保持原状。
+    // 一个窗口只允许一个 helper 接管：两个实例同时处理同一窗口的消息会重复触发。
     void *const existing = GetPropW(hwnd, L"WinFrameless.Instance");
     if (existing && existing != static_cast<void *>(this)) {
         qWarning("FramelessWindow::installNativeHook: 该窗口已被另一个 "
@@ -1083,53 +1133,36 @@ void FramelessWindow::installNativeHook()
         return;
     }
 
-    // 同一句柄且窗口过程仍是我们的钩子时无需重复安装；
-    // 若 Qt 重建了窗口过程，则重新挂接并把当前过程记为新的旧过程。
-    const LONG_PTR currentProc = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-    if (m_hookHwnd == hwnd
-            && currentProc == reinterpret_cast<LONG_PTR>(&NativeHook::windowProc))
+    // 同一句柄已登记过子类：登记独立于窗口过程，重复挂接只会多出无意义的外层。
+    if (m_hookHwnd == hwnd)
         return;
 
     // WinIdChange 后旧句柄已经销毁，直接在新句柄上重新挂接。
     m_hookHwnd = hwnd;
-    m_oldWndProc = nullptr;
     // 旧句柄上的 TrackMouseEvent 登记已随窗口销毁失效。
     m_ncMouseTracked = false;
     SetPropW(hwnd, L"WinFrameless.Instance", this);
 
-    const LONG_PTR oldProc = SetWindowLongPtrW(
-                hwnd, GWLP_WNDPROC,
-                reinterpret_cast<LONG_PTR>(&NativeHook::windowProc));
-    if (!oldProc) {
+    if (!SetWindowSubclass(hwnd, &NativeHook::subclassProc,
+                           kWinFramelessSubclassId,
+                           reinterpret_cast<DWORD_PTR>(this))) {
         RemovePropW(hwnd, L"WinFrameless.Instance");
         m_hookHwnd = nullptr;
-        return;
     }
-
-    if (oldProc == reinterpret_cast<LONG_PTR>(&NativeHook::windowProc)) {
-        // 取回的"旧过程"就是自己：真正的旧过程已无从得知（属性曾丢失后重装）。
-        // 记成旧过程会让 windowProc 调用自身造成无限递归，故留空由默认过程兜底；
-        // 属性保留，消息仍能路由到本实例。
-        return;
-    }
-
-    m_oldWndProc = reinterpret_cast<void *>(oldProc);
 }
 
 void FramelessWindow::uninstallNativeHook()
 {
     HWND hwnd = reinterpret_cast<HWND>(m_hookHwnd);
-    void *oldProc = m_oldWndProc;
     m_hookHwnd = nullptr;
-    m_oldWndProc = nullptr;
     if (!hwnd || !IsWindow(hwnd))
         return;
 
-    // 属性无条件移除：即便旧过程已不可知（见 installNativeHook 的自调用防护），
-    // 也不能把 this 留在窗口上——helper 销毁后窗口过程会拿到悬空指针。
+    // 只摘除本库的登记：第三方在本库之后挂接的窗口过程保持原样。
+    RemoveWindowSubclass(hwnd, &NativeHook::subclassProc,
+                         kWinFramelessSubclassId);
+    // 属性无条件移除：helper 销毁后窗口过程不能再拿到悬空指针。
     RemovePropW(hwnd, L"WinFrameless.Instance");
-    if (oldProc)
-        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(oldProc));
 }
 
 #endif // Q_OS_WIN

@@ -14,7 +14,7 @@ INCLUDEPATH += $$PWD
 HEADERS += $$PWD/winframeless.h $$PWD/winframeless_export.h $$PWD/winframeless_titlebar.h
 SOURCES += $$PWD/winframeless.cpp $$PWD/winframeless_titlebar.cpp
 
-win32: LIBS += -ldwmapi -luser32
+win32: LIBS += -ldwmapi -luser32 -lcomctl32
 
 # 源文件含中文注释与字符串：统一按 UTF-8 解析源码并生成 UTF-8 执行字符集。
 win32-msvc*: QMAKE_CXXFLAGS += /utf-8

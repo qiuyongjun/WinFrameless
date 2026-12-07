@@ -67,6 +67,18 @@ void processEventsFor(int ms)
 }
 
 #ifdef Q_OS_WIN
+// 模拟第三方组件在本库之后挂接窗口过程：转发给此前的过程并计数，
+// 用于验证共存（无回调环）与卸载（不覆盖第三方过程）。
+long g_foreignWndProcCalls = 0;
+WNDPROC g_foreignOldWndProc = nullptr;
+
+LRESULT CALLBACK foreignWindowProc(HWND hwnd, UINT message, WPARAM wParam,
+                                   LPARAM lParam)
+{
+    ++g_foreignWndProcCalls;
+    return CallWindowProcW(g_foreignOldWndProc, hwnd, message, wParam, lParam);
+}
+
 LPARAM screenLParam(QWidget *window, const QPoint &logicalPos)
 {
     const qreal dpr = window->devicePixelRatioF();
@@ -87,6 +99,56 @@ LPARAM clientLParam(QWidget *window, const QPoint &logicalPos)
 {
     const qreal dpr = window->devicePixelRatioF();
     return MAKELPARAM(qRound(logicalPos.x() * dpr), qRound(logicalPos.y() * dpr));
+}
+
+// 物理坐标直传：绕开逻辑坐标 → 物理像素的换算，专门覆盖客户区最外圈像素。
+// 200% 缩放下右侧/底部最后一个物理像素除以 DPR 恰为 .5，换算取整错误会让它
+// 落到窗口外；这类回归只有直接按物理像素发送 WM_NCHITTEST 才能稳定复现。
+long hitTestPhysical(QWidget *window, const QPoint &physicalClientPos)
+{
+    POINT pt = { physicalClientPos.x(), physicalClientPos.y() };
+    ClientToScreen(reinterpret_cast<HWND>(window->winId()), &pt);
+    return static_cast<long>(SendMessage(reinterpret_cast<HWND>(window->winId()),
+                                         WM_NCHITTEST, 0,
+                                         MAKELPARAM(pt.x, pt.y)));
+}
+
+bool isResizeHit(long hit)
+{
+    return hit >= HTLEFT && hit <= HTBOTTOMRIGHT;
+}
+
+void checkPhysicalEdges(QWidget *window)
+{
+    RECT client = {0, 0, 0, 0};
+    GetClientRect(reinterpret_cast<HWND>(window->winId()), &client);
+    const int w = client.right - client.left;
+    const int h = client.bottom - client.top;
+    const int midX = w / 2;
+    const int midY = h / 2;
+
+    // 四边各取客户区最外一列/行的物理像素：右侧与底部是取整错误的触发点。
+    check("physical left edge", hitTestPhysical(window, QPoint(0, midY)), HTLEFT);
+    check("physical right edge", hitTestPhysical(window, QPoint(w - 1, midY)), HTRIGHT);
+    check("physical top edge", hitTestPhysical(window, QPoint(midX, 0)), HTTOP);
+    check("physical bottom edge", hitTestPhysical(window, QPoint(midX, h - 1)), HTBOTTOM);
+    check("physical top-left corner", hitTestPhysical(window, QPoint(0, 0)), HTTOPLEFT);
+    check("physical top-right corner",
+          hitTestPhysical(window, QPoint(w - 1, 0)), HTTOPRIGHT);
+    check("physical bottom-left corner",
+          hitTestPhysical(window, QPoint(0, h - 1)), HTBOTTOMLEFT);
+    check("physical bottom-right corner",
+          hitTestPhysical(window, QPoint(w - 1, h - 1)), HTBOTTOMRIGHT);
+
+    // 窗口外的物理坐标（负值与越界值）不得命中缩放，边界外不能拖动缩放。
+    check("physical negative x",
+          isResizeHit(hitTestPhysical(window, QPoint(-1, midY))) ? 1 : 0, 0);
+    check("physical negative y",
+          isResizeHit(hitTestPhysical(window, QPoint(midX, -1))) ? 1 : 0, 0);
+    check("physical beyond right",
+          isResizeHit(hitTestPhysical(window, QPoint(w, midY))) ? 1 : 0, 0);
+    check("physical beyond bottom",
+          isResizeHit(hitTestPhysical(window, QPoint(midX, h))) ? 1 : 0, 0);
 }
 #endif
 
@@ -109,6 +171,12 @@ int main(int argc, char *argv[])
     auto *titleBar = new QWidget(&window);
     titleBar->setFixedHeight(32);
     auto *title = new QLabel("Title", titleBar);
+    // 允许选字/点链接的标签必须保持交互，不能被自动拖动吞成 HTCAPTION。
+    auto *selectableLabel = new QLabel("Select", titleBar);
+    selectableLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *linkLabel = new QLabel("<a href=\"#\">link</a>", titleBar);
+    linkLabel->setTextFormat(Qt::RichText);
+    linkLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
     auto *minButton = new QPushButton("-", titleBar);
     auto *maxButton = new QPushButton("[]", titleBar);
     minButton->setFixedSize(28, 28);
@@ -118,6 +186,8 @@ int main(int argc, char *argv[])
     barLayout->setContentsMargins(10, 0, 4, 0);
     barLayout->setSpacing(0);
     barLayout->addWidget(title);
+    barLayout->addWidget(selectableLabel);
+    barLayout->addWidget(linkLabel);
     barLayout->addStretch();
     barLayout->addWidget(minButton);
     barLayout->addWidget(maxButton);
@@ -158,16 +228,33 @@ int main(int argc, char *argv[])
     const QPoint minPos = minButton->mapTo(&window, minButton->rect().center());
     const QPoint maxPos = maxButton->mapTo(&window, maxButton->rect().center());
 
-    check("title bar caption", hitTest(&window, QPoint(140, 16)), HTCAPTION);
+    check("title bar caption", hitTest(&window, QPoint(200, 16)), HTCAPTION);
     check("label auto drag", hitTest(&window, labelPos), HTCAPTION);
+
+    const QPoint selectablePos =
+            selectableLabel->mapTo(&window, selectableLabel->rect().center());
+    const QPoint linkPos = linkLabel->mapTo(&window, linkLabel->rect().center());
+    check("selectable label interactive", hitTest(&window, selectablePos), HTCLIENT);
+    check("link label interactive", hitTest(&window, linkPos), HTCLIENT);
+
     check("minimize button", hitTest(&window, minPos), HTCLIENT);
     check("maximize button", hitTest(&window, maxPos), HTMAXBUTTON);
     check("client area", hitTest(&window, QPoint(230, 210)), HTCLIENT);
     check("left resize edge", hitTest(&window, QPoint(2, 210)), HTLEFT);
 
+    // 客户区最外圈按物理像素逐一断言：覆盖八方向缩放，并覆盖 200% 缩放下
+    // "最后一个物理像素被四舍五入到窗口外"的取整回归。
+    checkPhysicalEdges(&window);
+
+    // Aero 开关即时生效：关闭后窗口失去最大化语义，最大化按钮退回可点击区域。
+    helper.setAeroEnabled(false);
+    check("aero off drops max hit", hitTest(&window, maxPos), HTCLIENT);
+    helper.setAeroEnabled(true);
+    check("aero on restores max hit", hitTest(&window, maxPos), HTMAXBUTTON);
+
     // 隐藏的标题栏不得再参与 HTCAPTION 命中，否则会吞掉该区域内容控件的点击。
     titleBar->hide();
-    check("hidden title bar not caption", hitTest(&window, QPoint(140, 16)), HTCLIENT);
+    check("hidden title bar not caption", hitTest(&window, QPoint(200, 16)), HTCLIENT);
     titleBar->show();
 
     SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&window, maxPos));
@@ -186,6 +273,21 @@ int main(int argc, char *argv[])
     SendMessage(hwnd, WM_MOUSEMOVE, 0, 0);
     check("hover leave signal", hoverEvents, 4);
     check("hover leave state", hovered ? 1 : 0, 0);
+
+    // 第三方在本库之后挂接窗口过程：再次 apply() 不得把调用链变成
+    // "本库→第三方→本库"（旧链式实现会在这里栈溢出），命中测试仍须正常。
+    g_foreignWndProcCalls = 0;
+    g_foreignOldWndProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+                                  reinterpret_cast<LONG_PTR>(&foreignWindowProc)));
+    helper.apply();
+    SendMessage(hwnd, WM_APP + 1, 0, 0); // 未处理消息会走完整链路
+    check("foreign hook coexists", g_foreignWndProcCalls > 0 ? 1 : 0, 1);
+    check("hit test through foreign hook",
+          hitTest(&window, QPoint(200, 16)), HTCAPTION);
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(g_foreignOldWndProc));
+    g_foreignOldWndProc = nullptr;
 
     // 点击最大化按钮（helper 把 NC 消息转成按钮点击）
     SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&window, maxPos));
@@ -252,19 +354,27 @@ int main(int argc, char *argv[])
     check("restore on resize off", IsZoomed(hwnd) ? 1 : 0, 0);
     check("margins restored", window.contentsMargins() == QMargins() ? 1 : 0, 1);
 
-    // 绕过 helper 直接改边距：最大化/还原不得用旧基线把它覆盖掉。
+    // 绕过 helper 直接改边距：最大化补偿必须叠加在当前值之上，还原时以它为基线。
+    // 先恢复可缩放：关闭状态下 WS_MAXIMIZEBOX 已被摘除，SC_MAXIMIZE 不会生效，
+    // 此后的断言会在"其实没有最大化"的情况下误通过。
+    helper.setResizable(true);
     window.setContentsMargins(6, 6, 6, 6);
     SendMessage(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
-    spinUntil([&hwnd]() { return IsZoomed(hwnd) != FALSE; });
-    check("external margins survive maximize",
-          window.contentsMargins() != QMargins() ? 1 : 0, 1);
+    const bool externalMarginsZoomed =
+            spinUntil([&hwnd]() { return IsZoomed(hwnd) != FALSE; });
+    check("external margins maximize applied", externalMarginsZoomed ? 1 : 0, 1);
+
+    // 补偿必须叠加在 (6,6,6,6) 之上：若旧基线覆盖了新值，这里会等于或小于 6。
+    const QMargins compensated = window.contentsMargins();
+    check("external margins compensated",
+          (compensated.left() > 6 && compensated.top() > 6
+           && compensated.right() > 6 && compensated.bottom() > 6) ? 1 : 0, 1);
 
     SendMessage(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
     spinUntil([&window]() { return window.contentsMargins() == QMargins(6, 6, 6, 6); });
+    check("external margins restore normal", IsZoomed(hwnd) ? 0 : 1, 1);
     check("external margins adopted",
           window.contentsMargins() == QMargins(6, 6, 6, 6) ? 1 : 0, 1);
-
-    helper.setResizable(true);
 
     // install()：自设窗口标志、重复调用幂等、随 owner 一起销毁。
     // helper 作为 owner 的子对象，删除窗口时必须能安全摘掉窗口过程与事件过滤器。
@@ -290,6 +400,164 @@ int main(int argc, char *argv[])
     delete installedWindow;
     app.processEvents();
     check("install lifetime drops helper", installedGuard.isNull() ? 1 : 0, 1);
+
+    // 卸载只摘除本库的登记：第三方在本库之后挂接的窗口过程必须保持有效
+    //（旧实现会把窗口过程直接覆盖回安装时记录的值，第三方钩子被静默丢弃）。
+    QWidget *foreignWindow = new QWidget;
+    foreignWindow->setWindowFlags(foreignWindow->windowFlags() | Qt::Window
+                                  | Qt::FramelessWindowHint);
+    auto *foreignHelper = winframeless::FramelessWindow::install(foreignWindow);
+    check("foreign window helper installed", foreignHelper != nullptr ? 1 : 0, 1);
+    foreignWindow->resize(240, 160);
+    foreignWindow->show();
+    spinUntil([foreignWindow]() { return foreignWindow->internalWinId() != 0; });
+    const HWND foreignHwnd = reinterpret_cast<HWND>(foreignWindow->winId());
+    g_foreignWndProcCalls = 0;
+    g_foreignOldWndProc = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(foreignHwnd, GWLP_WNDPROC,
+                                  reinterpret_cast<LONG_PTR>(&foreignWindowProc)));
+    delete foreignHelper;
+    app.processEvents();
+    SendMessage(foreignHwnd, WM_APP + 1, 0, 0);
+    check("uninstall keeps foreign hook", g_foreignWndProcCalls > 0 ? 1 : 0, 1);
+    SetWindowLongPtrW(foreignHwnd, GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(g_foreignOldWndProc));
+    g_foreignOldWndProc = nullptr;
+    delete foreignWindow;
+    app.processEvents();
+
+    // Qt 重建原生句柄后必须在新句柄上重新挂接子类，
+    // 否则原生样式与命中测试全部失效。
+    QWidget *recreateWindow = new QWidget;
+    recreateWindow->setWindowFlags(recreateWindow->windowFlags() | Qt::Window
+                                   | Qt::FramelessWindowHint);
+    auto *recreateHelper = winframeless::FramelessWindow::install(recreateWindow);
+    auto *recreateBar = new QWidget(recreateWindow);
+    recreateBar->setFixedHeight(32);
+    auto *recreateMax = new QPushButton(recreateBar);
+    recreateMax->setFixedSize(28, 28);
+    auto *recreateBarLayout = new QHBoxLayout(recreateBar);
+    recreateBarLayout->setContentsMargins(0, 0, 0, 0);
+    recreateBarLayout->addStretch();
+    recreateBarLayout->addWidget(recreateMax);
+    auto *recreateLayout = new QVBoxLayout(recreateWindow);
+    recreateLayout->setContentsMargins(0, 0, 0, 0);
+    recreateLayout->addWidget(recreateBar);
+    recreateLayout->addStretch();
+    recreateHelper->attach(recreateBar, recreateMax);
+    recreateWindow->resize(240, 160);
+    recreateWindow->show();
+    spinUntil([recreateWindow]() { return recreateWindow->internalWinId() != 0; });
+    const WId firstWinId = recreateWindow->internalWinId();
+    QPoint recreateMaxPos =
+            recreateMax->mapTo(recreateWindow, recreateMax->rect().center());
+    check("max hit before rebuild", hitTest(recreateWindow, recreateMaxPos), HTMAXBUTTON);
+
+    // 通过"降为子控件→恢复顶层窗口"强制 Qt 销毁并重建原生句柄
+    //（WinIdChange 重建路径）；新句柄上必须重新挂接子类，命中测试才能继续生效。
+    QWidget recreateHost;
+    recreateHost.setWindowFlags(recreateHost.windowFlags() | Qt::Window);
+    recreateHost.show();
+    spinUntil([&recreateHost]() { return recreateHost.internalWinId() != 0; });
+    recreateWindow->setParent(&recreateHost);
+    recreateWindow->setParent(nullptr, Qt::Window | Qt::FramelessWindowHint
+                              | Qt::WindowSystemMenuHint);
+    recreateWindow->show();
+    spinUntil([recreateWindow, firstWinId]() {
+        return recreateWindow->internalWinId() != 0
+                && recreateWindow->internalWinId() != firstWinId;
+    });
+    const WId rebuiltWinId = recreateWindow->internalWinId();
+    check("native handle rebuilt", rebuiltWinId != firstWinId ? 1 : 0, 1);
+    recreateMaxPos = recreateMax->mapTo(recreateWindow, recreateMax->rect().center());
+    check("hook reattached after rebuild",
+          hitTest(recreateWindow, recreateMaxPos), HTMAXBUTTON);
+    delete recreateWindow;
+    app.processEvents();
+
+    // 全屏：客户区等于整屏，最大化补偿必须清零；退出全屏后补偿逻辑仍能恢复。
+    QWidget *fullscreenWindow = new QWidget;
+    fullscreenWindow->setWindowFlags(fullscreenWindow->windowFlags() | Qt::Window
+                                     | Qt::FramelessWindowHint);
+    auto *fullscreenHelper = winframeless::FramelessWindow::install(fullscreenWindow);
+    check("fullscreen helper installed", fullscreenHelper != nullptr ? 1 : 0, 1);
+    fullscreenWindow->resize(240, 160);
+    fullscreenWindow->show();
+    spinUntil([fullscreenWindow]() { return fullscreenWindow->internalWinId() != 0; });
+
+    SendMessage(reinterpret_cast<HWND>(fullscreenWindow->winId()),
+                WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    spinUntil([fullscreenWindow]() {
+        return IsZoomed(reinterpret_cast<HWND>(fullscreenWindow->winId())) != FALSE;
+    });
+    spinUntil([fullscreenWindow]() {
+        return fullscreenWindow->contentsMargins() != QMargins();
+    });
+    check("maximized margins before fullscreen",
+          fullscreenWindow->contentsMargins() != QMargins() ? 1 : 0, 1);
+
+    fullscreenWindow->showFullScreen();
+    spinUntil([fullscreenWindow]() { return fullscreenWindow->isFullScreen(); });
+    spinUntil([fullscreenWindow]() {
+        return fullscreenWindow->contentsMargins() == QMargins();
+    });
+    check("fullscreen clears margins",
+          fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
+
+    // 全屏期间切换 Aero/可缩放：窗口必须保持全屏，且不得重新叠加最大化补偿
+    //（进入全屏前窗口处于 zoomed 状态，样式位切换会再次执行 applyNativeStyle，
+    // 若补偿逻辑漏掉 isFullScreen 判断，内容会被内缩）。
+    fullscreenHelper->setResizable(false);
+    fullscreenHelper->setAeroEnabled(false);
+    processEventsFor(50);
+    check("fullscreen survives toggles",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
+    check("fullscreen margins stay clear",
+          fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
+
+    fullscreenHelper->setAeroEnabled(true);
+    fullscreenHelper->setResizable(true);
+    processEventsFor(50);
+    check("fullscreen survives restored toggles",
+          fullscreenWindow->isFullScreen() ? 1 : 0, 1);
+    check("fullscreen margins stay clear after restore",
+          fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
+
+    // 全屏状态下即使可缩放已开启，客户区边缘也不能返回缩放命中。
+    RECT fullscreenClient = {0, 0, 0, 0};
+    GetClientRect(reinterpret_cast<HWND>(fullscreenWindow->winId()), &fullscreenClient);
+    check("fullscreen edge not resizable",
+          isResizeHit(hitTestPhysical(
+                          fullscreenWindow,
+                          QPoint(fullscreenClient.right - 1,
+                                 (fullscreenClient.bottom - 1) / 2))) ? 1 : 0, 0);
+
+    fullscreenWindow->showNormal();
+    spinUntil([fullscreenWindow]() {
+        return !fullscreenWindow->isFullScreen() && !fullscreenWindow->isMaximized();
+    });
+    check("margins stay clear after fullscreen",
+          fullscreenWindow->contentsMargins() == QMargins() ? 1 : 0, 1);
+
+    // 退出全屏后必须仍能最大化并重新叠加补偿。
+    SendMessage(reinterpret_cast<HWND>(fullscreenWindow->winId()),
+                WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    spinUntil([fullscreenWindow]() {
+        return IsZoomed(reinterpret_cast<HWND>(fullscreenWindow->winId())) != FALSE;
+    });
+    spinUntil([fullscreenWindow]() {
+        return fullscreenWindow->contentsMargins() != QMargins();
+    });
+    check("margins recover after fullscreen",
+          fullscreenWindow->contentsMargins() != QMargins() ? 1 : 0, 1);
+
+    SendMessage(reinterpret_cast<HWND>(fullscreenWindow->winId()),
+                WM_SYSCOMMAND, SC_RESTORE, 0);
+    spinUntil([fullscreenWindow]() {
+        return IsZoomed(reinterpret_cast<HWND>(fullscreenWindow->winId())) == FALSE;
+    });
+    delete fullscreenWindow;
+    app.processEvents();
 
     // helper 析构期间不得再通知外部：宿主通常先 delete ui、再销毁成员 helper，
     // 悬停信号若在此时发出，外部槽会访问已释放控件。制造悬停态后显式销毁
@@ -431,6 +699,38 @@ int main(int argc, char *argv[])
     check("titlebar max hidden", bar->maximizeButton()->isVisible() ? 0 : 1, 1);
     bar->setMaximizeButtonVisible(true);
     check("titlebar max shown", bar->maximizeButton()->isVisible() ? 1 : 0, 1);
+
+    // 更换标题栏：先复位旧 TitleBar 的悬停高亮，再把接线迁移到新标题栏。
+    SendMessage(barHwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&barWindow, barMaxPos));
+    check("titlebar hover before swap", bar->isMaximizeButtonHovered() ? 1 : 0, 1);
+
+    auto *secondBar = new winframeless::TitleBar(&barWindow);
+    secondBar->setTitle(QStringLiteral("Second"));
+    titleLayout->addWidget(secondBar);
+    secondBar->show();
+    barHelper->attach(secondBar);
+    check("old titlebar hover reset", bar->isMaximizeButtonHovered() ? 0 : 1, 1);
+
+    // 旧标题栏的点击不再触发最大化（接线已断开）。
+    static_cast<QAbstractButton *>(barMax)->click();
+    processEventsFor(100);
+    check("old titlebar click inert", IsZoomed(barHwnd) ? 0 : 1, 1);
+
+    // 新标题栏接管悬停反馈与最大化。
+    barWindow.layout()->activate();
+    QWidget *secondMax = secondBar->maximizeButton();
+    const QPoint secondMaxPos =
+            secondMax->mapTo(&barWindow, secondMax->rect().center());
+    SendMessage(barHwnd, WM_NCMOUSEMOVE, HTMAXBUTTON,
+                screenLParam(&barWindow, secondMaxPos));
+    check("new titlebar hover wired", secondBar->isMaximizeButtonHovered() ? 1 : 0, 1);
+    SendMessage(barHwnd, WM_NCMOUSELEAVE, 0, 0);
+
+    static_cast<QAbstractButton *>(secondMax)->click();
+    spinUntil([&barHwnd]() { return IsZoomed(barHwnd) != FALSE; });
+    check("new titlebar maximizes", IsZoomed(barHwnd) ? 1 : 0, 1);
+    SendMessage(barHwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+    spinUntil([&barHwnd]() { return IsZoomed(barHwnd) == FALSE; });
 
     // 普通标题栏：attach(titleBar) 不得清空用户手动设置的按钮（旧行为会清空）。
     QWidget plainWindow;

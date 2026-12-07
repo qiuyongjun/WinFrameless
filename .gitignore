@@ -64,3 +64,4 @@ compile_commands.json
 # CMake 构建目录
 /build/
 /install/
+/tests/consumer/build/

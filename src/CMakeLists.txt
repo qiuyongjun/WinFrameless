@@ -11,24 +11,62 @@ endforeach()
 set(WINFRAMELESS_VERSION
     "${WINFRAMELESS_VERSION_MAJOR}.${WINFRAMELESS_VERSION_MINOR}.${WINFRAMELESS_VERSION_PATCH}")
 
-# Qt 主版本选择：优先复用宿主工程已经找到的 Qt。宿主用 Qt 5、机器上又装了
-# Qt 6 时，若在这里重新探测，会把两套 Qt 链进同一个二进制。
-if(TARGET Qt6::Widgets)
-    set(WINFRAMELESS_QT_TARGET Qt6::Widgets)
-    set(WINFRAMELESS_QT_MAJOR 6)
-elseif(TARGET Qt5::Widgets)
-    set(WINFRAMELESS_QT_TARGET Qt5::Widgets)
-    set(WINFRAMELESS_QT_MAJOR 5)
-else()
-    find_package(Qt6 COMPONENTS Widgets QUIET)
-    if(Qt6_FOUND)
+# Qt 主版本选择：默认 AUTO——优先复用宿主工程已经找到的 Qt，避免同一工程
+# 重新探测到另一主版本后把两套 Qt 链进同一个二进制；没有宿主 Qt 时优先 Qt 6。
+# 机器上同时装有多套 Qt（例如 PATH 里是 Qt 6、CMAKE_PREFIX_PATH 指向 Qt 5）时，
+# AUTO 仍可能选到非预期的版本，用 -DWINFRAMELESS_QT_VERSION=5/6 显式固定。
+set(WINFRAMELESS_QT_VERSION "AUTO" CACHE STRING
+    "Qt major version used to build WinFrameless: AUTO, 5 or 6")
+set_property(CACHE WINFRAMELESS_QT_VERSION PROPERTY STRINGS AUTO 5 6)
+if(NOT WINFRAMELESS_QT_VERSION MATCHES "^(AUTO|5|6)$")
+    message(FATAL_ERROR
+        "WINFRAMELESS_QT_VERSION 必须是 AUTO、5 或 6，当前为 '${WINFRAMELESS_QT_VERSION}'")
+endif()
+
+if(WINFRAMELESS_QT_VERSION STREQUAL "AUTO")
+    if(TARGET Qt6::Widgets)
         set(WINFRAMELESS_QT_TARGET Qt6::Widgets)
-        set(WINFRAMELESS_QT_MAJOR 6)
-    else()
-        find_package(Qt5 5.9 REQUIRED COMPONENTS Widgets)
+    elseif(TARGET Qt5::Widgets)
         set(WINFRAMELESS_QT_TARGET Qt5::Widgets)
-        set(WINFRAMELESS_QT_MAJOR 5)
     endif()
+else()
+    # 宿主工程已使用另一主版本时不能继续：两套 Qt 不能链进同一个二进制。
+    if(TARGET Qt6::Widgets AND NOT WINFRAMELESS_QT_VERSION STREQUAL "6")
+        message(FATAL_ERROR
+            "宿主工程已使用 Qt 6，与 WINFRAMELESS_QT_VERSION=${WINFRAMELESS_QT_VERSION} 冲突")
+    endif()
+    if(TARGET Qt5::Widgets AND NOT WINFRAMELESS_QT_VERSION STREQUAL "5")
+        message(FATAL_ERROR
+            "宿主工程已使用 Qt 5，与 WINFRAMELESS_QT_VERSION=${WINFRAMELESS_QT_VERSION} 冲突")
+    endif()
+    if(TARGET Qt${WINFRAMELESS_QT_VERSION}::Widgets)
+        set(WINFRAMELESS_QT_TARGET Qt${WINFRAMELESS_QT_VERSION}::Widgets)
+    endif()
+endif()
+
+if(NOT WINFRAMELESS_QT_TARGET)
+    if(WINFRAMELESS_QT_VERSION STREQUAL "AUTO")
+        find_package(Qt6 COMPONENTS Widgets QUIET)
+        if(Qt6_FOUND)
+            set(WINFRAMELESS_QT_TARGET Qt6::Widgets)
+        else()
+            find_package(Qt5 5.9 REQUIRED COMPONENTS Widgets)
+            set(WINFRAMELESS_QT_TARGET Qt5::Widgets)
+        endif()
+    else()
+        if(WINFRAMELESS_QT_VERSION STREQUAL "5")
+            find_package(Qt5 5.9 REQUIRED COMPONENTS Widgets)
+        else()
+            find_package(Qt6 REQUIRED COMPONENTS Widgets)
+        endif()
+        set(WINFRAMELESS_QT_TARGET Qt${WINFRAMELESS_QT_VERSION}::Widgets)
+    endif()
+endif()
+
+if(WINFRAMELESS_QT_TARGET STREQUAL "Qt6::Widgets")
+    set(WINFRAMELESS_QT_MAJOR 6)
+else()
+    set(WINFRAMELESS_QT_MAJOR 5)
 endif()
 
 # Qt 的 imported target 只在 find_package 所在的目录可见，示例目录拿不到
@@ -66,7 +104,8 @@ set_target_properties(WinFrameless PROPERTIES
 target_link_libraries(WinFrameless PUBLIC ${WINFRAMELESS_QT_TARGET})
 
 if(WIN32)
-    target_link_libraries(WinFrameless PRIVATE dwmapi user32)
+    # comctl32 提供 SetWindowSubclass/DefSubclassProc（窗口过程子类链）。
+    target_link_libraries(WinFrameless PRIVATE dwmapi user32 comctl32)
 endif()
 
 # 源码含中文注释与字符串，避免 MSVC 按本地代码页解析。

@@ -76,13 +76,13 @@ include(path/to/src/winframeless.pri)
 | 标题栏内控件 | 行为 |
 |--------------|------|
 | 空白区域 | 可拖动窗口 |
-| `QLabel` | 自动可拖（默认开启自动识别） |
+| 纯展示 `QLabel` | 自动可拖（默认开启自动识别；可选中文字或含链接的标签按交互控件处理） |
 | `QAbstractButton`（`QPushButton` / `QToolButton` / `QCheckBox` 等） | 可点击，不拖动 |
 | `QLineEdit` / `QComboBox` / `QSlider` / `QTabBar` 等交互控件 | 可点击，不拖动 |
 | 自定义绘制的装饰控件 | 默认不可拖，用 `addDragWidget()` 加入 |
 | 最大化按钮 | 返回 `HTMAXBUTTON`，Win11 贴靠布局可用 |
 
-内容区可以放任意 `QWidget`，不需要额外接入。需要从菜单栏、标签栏等交互控件上拖动窗口时，只能拖它们之外的标题栏空白区或 `QLabel`；把交互控件加入 `addDragWidget()` 会同时拿走它的点击。
+内容区可以放任意 `QWidget`，不需要额外接入。需要从菜单栏、标签栏等交互控件上拖动窗口时，只能拖它们之外的标题栏空白区或纯展示 `QLabel`；把交互控件加入 `addDragWidget()` 会同时拿走它的点击。
 
 ### 作为成员写法
 
@@ -163,7 +163,7 @@ connect(ui->btnClose, &QAbstractButton::clicked, this, &QWidget::close);
 
 **标题栏拖不动？** 依次确认：`attach()` 在 `setupUi()` 之后调用；标题栏是宿主窗口内的控件；标题栏上放的不是按钮等交互控件（需要时用 `addDragWidget()` 显式加入）。
 
-**标题栏里的菜单、标签栏、搜索框能拖动窗口吗？** 不能。它们保持可点击，只有标题栏空白区和 `QLabel` 参与拖动；纯装饰控件可以用 `addDragWidget()` 加入，但不要把交互控件加进去，否则点击会被拖动抢走。
+**标题栏里的菜单、标签栏、搜索框能拖动窗口吗？** 不能。它们保持可点击，只有标题栏空白区和纯展示 `QLabel` 参与拖动；纯装饰控件可以用 `addDragWidget()` 加入，但不要把交互控件加进去，否则点击会被拖动抢走。
 
 **`QMainWindow` 的菜单栏跑到标题栏上面了？** `QMainWindow` 会把 `QMenuBar` 放在 centralWidget 上方。把标题栏改用 `setMenuWidget()` 放到菜单栏位置，或把菜单栏并入内容区布局。
 
@@ -183,6 +183,8 @@ cmake --build build
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+机器上同时安装多套 Qt 时，默认（`WINFRAMELESS_QT_VERSION=AUTO`）优先选择 Qt 6；需要固定到 Qt 5 时加 `-DWINFRAMELESS_QT_VERSION=5`（或 `6`）。
+
 或者用预设（要求 CMake 3.21+，在 VS 开发者命令行中运行，先把 `QT_ROOT_DIR` 指向 Qt 套件目录）：
 
 ```bash
@@ -197,13 +199,14 @@ ctest --preset msvc
 
 qmake 用户：`cd examples/demo && qmake demo.pro && nmake`（MinGW 用 `mingw32-make`），也可以用 Qt Creator 打开 `examples/demo/demo.pro`。
 
-CI 覆盖范围：MSVC 2022 + Qt 5.15 / 6.9，包含库、示例、ctest 与 qmake 两条构建路径。Qt 5.9 与 MinGW 是兼容目标，没有持续回归——遇到问题请附上编译器版本提 issue。
+CI 覆盖范围：MSVC 2022 + Qt 5.15 / 6.9，包含库、示例、ctest（100%/150%/200% 缩放各一轮）、qmake 两条构建路径，以及安装后由独立工程 `tests/consumer` 通过 `find_package` 接入的验证；配置阶段还会校验 `WINFRAMELESS_QT_VERSION` 实际解析的主版本。Qt 5.9 与 MinGW 是兼容目标，没有持续回归——遇到问题请附上编译器版本提 issue。
 
 ## 构建选项
 
 | 选项 | 默认 | 作用 |
 |------|------|------|
 | `BUILD_SHARED_LIBS` | `OFF` | `ON` 时构建 DLL，公开头文件自动切换导入/导出声明 |
+| `WINFRAMELESS_QT_VERSION` | `AUTO` | `AUTO` 复用宿主已找到的 Qt（优先 Qt 6）；`5`/`6` 强制指定主版本，多套 Qt 共存时使用 |
 | `WINFRAMELESS_INSTALL` | 仅顶层工程为 `ON` | 是否注册 `install()` 规则；作为子目录接入时默认关闭 |
 | `WINFRAMELESS_BUILD_EXAMPLES` | 仅顶层工程为 `ON` | 构建三个示例 |
 | `WINFRAMELESS_BUILD_TESTS` | 仅顶层工程为 `ON` | 构建并注册 ctest 用例 |
