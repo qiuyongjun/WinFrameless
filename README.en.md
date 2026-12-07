@@ -20,7 +20,7 @@ CMake (FetchContent):
 include(FetchContent)
 FetchContent_Declare(winframeless
     GIT_REPOSITORY https://github.com/qiuyongjun/WinFrameless.git
-    GIT_TAG v1.4.0)
+    GIT_TAG v1.5.0)
 FetchContent_MakeAvailable(winframeless)
 
 target_link_libraries(MyApp PRIVATE WinFrameless::WinFrameless)
