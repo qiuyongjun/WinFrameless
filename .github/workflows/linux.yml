@@ -1,0 +1,36 @@
+name: Linux
+
+# 库宣称"非 Windows 平台可以编译"：没有这个作业，平台宏之外的 Windows 专用
+# 引用只会在 Linux 用户编译时才暴露（1.5.0 就出现过一次）。
+# 只编译不跑测试——非 Windows 上测试进程打印 SKIP 后直接退出，运行不带来覆盖；
+# ctest 仍执行一轮，顺带验证测试可执行文件的链接完整性。
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Qt 6 (compile only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev
+
+      - name: Configure
+        run: cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build library, tests and examples
+        run: cmake --build build-linux
+
+      - name: Run tests (self-skip on non-Windows)
+        run: ctest --test-dir build-linux --output-on-failure
