@@ -48,6 +48,13 @@ jobs:
             arch: win64_msvc2019_64
             shared: 'OFF'
             build_type: 'Release'
+          # Qt 5.9 只提供到 MSVC 2017 的预编译包；MSVC 2015-2022 二进制兼容，
+          # 用 runner 自带的 MSVC 2022 编译，覆盖文档承诺的最低 Qt 版本。
+          - qt: '5.9.9'
+            qt_major: '5'
+            arch: win64_msvc2017_64
+            shared: 'OFF'
+            build_type: 'Release'
     steps:
       - uses: actions/checkout@v4
 
@@ -125,3 +132,41 @@ jobs:
           cd build-demo
           qmake ..\examples\demo\demo.pro
           nmake
+
+  # MinGW 是文档声明支持但此前没有持续回归的工具链：用 Qt 官方 mingw81
+  # 套件单独构建库、测试与示例，避免只验证 MSVC 的二进制兼容性。
+  mingw:
+    name: MinGW 8.1 (Qt 5.15.2)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt (MinGW)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '5.15.2'
+          arch: win64_mingw81
+          tools: 'tools_mingw,qt.tools.win64_mingw810'
+          cache: true
+
+      - name: Verify toolchain
+        shell: pwsh
+        run: |
+          g++ --version
+          qmake -query QT_VERSION
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build-mingw -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=g++
+          "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+          -DWINFRAMELESS_QT_VERSION=5
+
+      - name: Build library, tests and examples
+        run: cmake --build build-mingw --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build-mingw --output-on-failure
