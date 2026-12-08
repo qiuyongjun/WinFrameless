@@ -231,6 +231,15 @@ void runHitTestingScenario()
     check("title bar caption", hitTest(&window, QPoint(200, 16)), HTCAPTION);
     check("label auto drag", hitTest(&window, labelPos), HTCAPTION);
 
+    // 自动拖动开关：关闭后纯展示标签回到普通客户区，标题栏空白区仍可拖动。
+    check("auto drag getter default", helper.autoDetectDragWidgets() ? 1 : 0, 1);
+    helper.setAutoDetectDragWidgets(false);
+    check("auto drag getter off", helper.autoDetectDragWidgets() ? 0 : 1, 1);
+    check("auto drag off label", hitTest(&window, labelPos), HTCLIENT);
+    check("auto drag off blank caption", hitTest(&window, QPoint(200, 16)), HTCAPTION);
+    helper.setAutoDetectDragWidgets(true);
+    check("auto drag on label", hitTest(&window, labelPos), HTCAPTION);
+
     const QPoint selectablePos =
             selectableLabel->mapTo(&window, selectableLabel->rect().center());
     const QPoint linkPos = linkLabel->mapTo(&window, linkLabel->rect().center());
@@ -245,6 +254,14 @@ void runHitTestingScenario()
     // 客户区最外圈按物理像素逐一断言：覆盖八方向缩放，并覆盖 200% 缩放下
     // "最后一个物理像素被四舍五入到窗口外"的取整回归。
     checkPhysicalEdges(&window);
+
+    // 命中区宽度：0 会被钳到 1；宽度 1 时只有最外一列仍是缩放区。
+    helper.setResizeBorderWidth(0);
+    check("border width clamps", helper.resizeBorderWidth(), 1);
+    check("border width 1 outer edge", hitTest(&window, QPoint(0, 210)), HTLEFT);
+    check("border width 1 inner edge", hitTest(&window, QPoint(1, 210)), HTCLIENT);
+    helper.setResizeBorderWidth(4);
+    check("border width restored", hitTest(&window, QPoint(2, 210)), HTLEFT);
 
     // Aero 开关即时生效：关闭后窗口失去最大化语义，最大化按钮退回可点击区域。
     helper.setAeroEnabled(false);
@@ -895,6 +912,52 @@ void runTitleBarScenario()
           plainHelper->maximizeButton() == nullptr ? 1 : 0, 1);
 }
 
+void runOptionsScenario()
+{
+    // 选项类 API 的取值与边界：这些接口不依赖原生窗口，可在非显示状态下验证。
+    QWidget optionsWindow;
+    winframeless::FramelessWindow optionsHelper(&optionsWindow);
+
+    check("default resizable", optionsHelper.isResizable() ? 1 : 0, 1);
+    check("default aero", optionsHelper.isAeroEnabled() ? 1 : 0, 1);
+    check("default auto drag", optionsHelper.autoDetectDragWidgets() ? 1 : 0, 1);
+
+    optionsHelper.setResizable(false);
+    check("resizable getter", optionsHelper.isResizable() ? 0 : 1, 1);
+    optionsHelper.setAeroEnabled(false);
+    check("aero getter", optionsHelper.isAeroEnabled() ? 0 : 1, 1);
+    optionsHelper.setResizable(true);
+    optionsHelper.setAeroEnabled(true);
+
+    // 非法规格钳到 1，避免零宽命中区让边缘缩放完全失效。
+    optionsHelper.setResizeBorderWidth(0);
+    check("border width clamps option", optionsHelper.resizeBorderWidth(), 1);
+    optionsHelper.setResizeBorderWidth(12);
+    check("border width settable", optionsHelper.resizeBorderWidth(), 12);
+
+    // 显式设置内容边距即视为新的基线；未最大化时不存在边框补偿，
+    // helper 的边距视图应与宿主 QWidget 完全一致。
+    optionsHelper.setContentsMargins(5, 6, 7, 8);
+    check("owner margins applied",
+          optionsWindow.contentsMargins() == QMargins(5, 6, 7, 8) ? 1 : 0, 1);
+    check("contents margins getter",
+          optionsHelper.contentsMargins() == QMargins(5, 6, 7, 8) ? 1 : 0, 1);
+
+    int left = 0;
+    int top = 0;
+    int right = 0;
+    int bottom = 0;
+    optionsHelper.getContentsMargins(&left, &top, &right, &bottom);
+    check("get contents margins",
+          (left == 5 && top == 6 && right == 7 && bottom == 8) ? 1 : 0, 1);
+    check("contents rect matches owner",
+          optionsHelper.contentsRect() == optionsWindow.contentsRect() ? 1 : 0, 1);
+
+    optionsHelper.setContentsMargins(1, 2, 3, 4);
+    check("contents margins int overload",
+          optionsHelper.contentsMargins() == QMargins(1, 2, 3, 4) ? 1 : 0, 1);
+}
+
 void runDialogScenario()
 {
     // QDialog：install() 不再追加 Qt::Window（它本来就是顶层窗口）；
@@ -951,6 +1014,7 @@ int main(int argc, char *argv[])
     runDestructorScenario();
     runInstallContractScenario();
     runTitleBarScenario();
+    runOptionsScenario();
     runDialogScenario();
 
     std::printf("%s (%d failure)\n", g_failures == 0 ? "ALL PASSED" : "FAILED", g_failures);
