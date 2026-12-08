@@ -175,17 +175,8 @@ bool maximizedFrameMargins(HWND hwnd, unsigned int dpi, qreal scale,
 
 namespace {
 
-// QLabel 默认自带 LinksAccessibleByMouse，但纯文本标签并没有可点击内容：
-// 只有文本实际包含锚点时才需要保留鼠标交互，否则普通标题标签会失去拖动。
-bool labelHasClickableLink(const QLabel *label)
+bool documentHasAnchor(const QTextDocument &doc)
 {
-    if (label->textFormat() == Qt::PlainText)
-        return false;
-    if (!label->text().contains(QLatin1String("<a"), Qt::CaseInsensitive))
-        return false;
-
-    QTextDocument doc;
-    doc.setHtml(label->text());
     for (QTextBlock block = doc.begin(); block.isValid(); block = block.next()) {
         for (QTextBlock::iterator it = block.begin(); !it.atEnd(); ++it) {
             if (it.fragment().charFormat().isAnchor())
@@ -193,6 +184,32 @@ bool labelHasClickableLink(const QLabel *label)
         }
     }
     return false;
+}
+
+// QLabel 默认自带 LinksAccessibleByMouse，但纯文本标签并没有可点击内容：
+// 只有文本实际包含锚点时才需要保留鼠标交互，否则普通标题标签会失去拖动。
+bool labelHasClickableLink(const QLabel *label)
+{
+    const Qt::TextFormat format = label->textFormat();
+    if (format == Qt::PlainText)
+        return false;
+
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+    // QLabel 对 MarkdownText 内部走 QTextDocument::setMarkdown，这里用同一入口
+    // 解析，保证 "[文字](地址)" 这类写法也能识别出锚点。
+    if (format == Qt::MarkdownText) {
+        QTextDocument doc;
+        doc.setMarkdown(label->text());
+        return documentHasAnchor(doc);
+    }
+#endif
+
+    if (!label->text().contains(QLatin1String("<a"), Qt::CaseInsensitive))
+        return false;
+
+    QTextDocument doc;
+    doc.setHtml(label->text());
+    return documentHasAnchor(doc);
 }
 
 } // namespace
@@ -615,19 +632,15 @@ void FramelessWindow::applyNativeStyle()
                           &kDwmcpDoNotRound,
                           static_cast<DWORD>(sizeof(kDwmcpDoNotRound)));
 
-    ensureBaseMargins();
-    // 用原生状态而非 Qt 状态判断：SC_RESTORE 之后 Qt 的 WindowStateChange 尚未派发，
-    // isMaximized() 会短暂滞后，若据此重算边距会把补偿又贴回刚还原的窗口。
-    if (IsZoomed(hwnd) && !m_owner->isFullScreen()) {
-        m_maximizedMarginsApplied = false;
-        updateMaximizedMargins(true);
-    }
+    // 样式位变更可能改变边框厚度：先作废已登记的补偿，再按原生状态重算。
+    m_maximizedMarginsApplied = false;
+    syncMargins();
 #else
     Q_UNUSED(m_owner)
 #endif
 }
 
-void FramelessWindow::updateMaximizedMargins(bool maximized, unsigned int dpi)
+void FramelessWindow::syncMargins(unsigned int dpi)
 {
 #ifdef Q_OS_WIN
     if (!m_owner)
@@ -636,7 +649,9 @@ void FramelessWindow::updateMaximizedMargins(bool maximized, unsigned int dpi)
     // 系统最大化 WS_THICKFRAME 窗口时会把缩放边框（四周各约 8px）推到工作区外，
     // 而 NCCALCSIZE 让客户区等于整个窗口，内容随之越界被裁。
     // 因此：最大化时只补边框（排除 WS_CAPTION，否则标题栏高度也被计入，
-    // 顶部会垫出空白条）；非最大化/全屏时撤掉补偿。
+    // 顶部会垫出空白条）；普通/全屏状态撤销补偿。
+    // 是否补偿只看原生 zoom 与 Qt 全屏状态：SC_RESTORE 之后 Qt 的
+    // WindowStateChange 尚未派发，isMaximized() 会短暂滞后，若据此判断会滞后一拍。
     ensureBaseMargins();
 
     // 宿主可能绕过本类直接改边距（运行时调布局很常见）：把当前值当作新的基线，
@@ -650,12 +665,9 @@ void FramelessWindow::updateMaximizedMargins(bool maximized, unsigned int dpi)
         }
     }
 
-    if (maximized && !m_owner->isFullScreen()) {
-        // 用 internalWinId：这里不需要（也不应该）为尚未创建的窗口强建原生句柄。
-        HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
-        if (!hwnd)
-            return;
-
+    // 用 internalWinId：这里不需要（也不应该）为尚未创建的窗口强建原生句柄。
+    HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
+    if (hwnd && IsZoomed(hwnd) && !m_owner->isFullScreen()) {
         QMargins frames;
         if (!maximizedFrameMargins(hwnd, dpi, m_owner->devicePixelRatioF(),
                                    &frames)) {
@@ -675,7 +687,6 @@ void FramelessWindow::updateMaximizedMargins(bool maximized, unsigned int dpi)
         }
     }
 #else
-    Q_UNUSED(maximized)
     Q_UNUSED(dpi)
 #endif
 }
@@ -1053,22 +1064,20 @@ bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *res
         return false;
 
     case WM_SIZE:
-        if (msg->wParam == SIZE_MAXIMIZED)
-            updateMaximizedMargins(true);
-        else if (msg->wParam == SIZE_RESTORED)
-            updateMaximizedMargins(false);
+        // 最大化/还原切换是否需要边框补偿，统一交给 syncMargins 按原生状态判定。
+        if (msg->wParam == SIZE_MAXIMIZED || msg->wParam == SIZE_RESTORED)
+            syncMargins();
         return false;
 
     case WM_DPICHANGED:
         // HIWORD 为 Y 轴 DPI、LOWORD 为 X 轴 DPI；常规显示器两者相同，取其一即可。
         if (m_owner->isMaximized() && !m_owner->isFullScreen()) {
-            m_maximizedMarginsApplied = false;
-            updateMaximizedMargins(true, HIWORD(msg->wParam));
+            syncMargins(HIWORD(msg->wParam));
             // 本消息先于 Qt 的窗口过程处理，此刻 devicePixelRatioF() 还是旧值；
             // 等 Qt 更新 DPR 与窗口几何后，再按新缩放重算一次边距。
             QTimer::singleShot(0, this, [this]() {
-                if (m_owner && m_owner->isMaximized() && !m_owner->isFullScreen())
-                    updateMaximizedMargins(true);
+                if (m_owner)
+                    syncMargins();
             });
         }
         return false;
@@ -1089,18 +1098,17 @@ void FramelessWindow::handleWindowStateChange()
     updateMaximizeButtonHover(false);
 
     if (!m_owner->isFullScreen()) {
+#ifdef Q_OS_WIN
         // 退出全屏：补应用全屏期间被 applyNativeStyle() 跳过的 Aero/可缩放开关，
         // 否则 Qt 恢复的是进入全屏前保存的样式，期间切换的设置会丢失。
         if (m_fullscreenStyleSkipped)
             applyNativeStyle();
+#endif
         return;
     }
 
     // 全屏时客户区等于整屏，不能再叠加最大化补偿，否则内容被内缩。
-    ensureBaseMargins();
-    m_owner->setContentsMargins(m_margins);
-    m_frames = QMargins();
-    m_maximizedMarginsApplied = false;
+    syncMargins();
 }
 
 void FramelessWindow::handleEvent(QEvent *event)

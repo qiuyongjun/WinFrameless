@@ -30,6 +30,7 @@
 
 namespace {
 
+#ifdef Q_OS_WIN
 int g_failures = 0;
 
 void check(const char *name, long actual, long expected)
@@ -68,7 +69,6 @@ void processEventsFor(int ms)
     }
 }
 
-#ifdef Q_OS_WIN
 // 模拟第三方组件在本库之后挂接窗口过程：转发给此前的过程并计数，
 // 用于验证共存（无回调环）与卸载（不覆盖第三方过程）。
 long g_foreignWndProcCalls = 0;
@@ -375,6 +375,49 @@ void runHitTestingScenario()
     check("external margins restore normal", IsZoomed(hwnd) ? 0 : 1, 1);
     check("external margins adopted",
           window.contentsMargins() == QMargins(6, 6, 6, 6) ? 1 : 0, 1);
+}
+
+void runMarkdownLabelScenario()
+{
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+    // Markdown 标题标签：含链接的必须保持可点击（不能被 HTCAPTION 吞掉），
+    // 不含链接的仍参与自动拖动。QLabel 内部按 setMarkdown 渲染，链接检测
+    // 必须走同一解析入口才能与渲染结果一致。
+    QWidget window;
+    window.setWindowFlags(window.windowFlags() | Qt::Window | Qt::FramelessWindowHint);
+    window.resize(460, 200);
+
+    auto *titleBar = new QWidget(&window);
+    titleBar->setFixedHeight(32);
+    auto *linkLabel = new QLabel(QStringLiteral("[帮助](https://example.com)"), titleBar);
+    linkLabel->setTextFormat(Qt::MarkdownText);
+    linkLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    auto *plainLabel = new QLabel(QStringLiteral("plain *text*"), titleBar);
+    plainLabel->setTextFormat(Qt::MarkdownText);
+
+    auto *barLayout = new QHBoxLayout(titleBar);
+    barLayout->setContentsMargins(10, 0, 10, 0);
+    barLayout->setSpacing(20);
+    barLayout->addWidget(linkLabel);
+    barLayout->addWidget(plainLabel);
+    barLayout->addStretch();
+
+    auto *layout = new QVBoxLayout(&window);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(titleBar);
+    layout->addStretch();
+
+    winframeless::FramelessWindow helper(&window);
+    helper.attach(titleBar);
+
+    window.show();
+    spinUntil([&window]() { return window.internalWinId() != 0; });
+
+    const QPoint linkPos = linkLabel->mapTo(&window, linkLabel->rect().center());
+    const QPoint plainPos = plainLabel->mapTo(&window, plainLabel->rect().center());
+    check("markdown link interactive", hitTest(&window, linkPos), HTCLIENT);
+    check("markdown plain auto drag", hitTest(&window, plainPos), HTCAPTION);
+#endif
 }
 
 void runInstallLifecycleScenario(QApplication &app)
@@ -902,6 +945,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
 
     runHitTestingScenario();
+    runMarkdownLabelScenario();
     runInstallLifecycleScenario(app);
     runFullscreenScenario(app);
     runDestructorScenario();
