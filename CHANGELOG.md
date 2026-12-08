@@ -2,6 +2,31 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 修复
+
+- 非 Windows 平台编译失败：`handleWindowStateChange()` 在平台宏之外引用
+  Windows 专用成员，Linux/macOS 构建报成员未声明；该逻辑补上 `Q_OS_WIN` 条件
+- 标题栏中 `Qt::MarkdownText` 格式的 `QLabel` 含链接时不再被自动拖动判为
+  `HTCAPTION`：锚点检测与 QLabel 渲染走同一 `setMarkdown` 入口，Qt 5.14
+  以下不支持 Markdown 文本，保持原有行为
+- 参考文档"直接复制源码"接入遗漏 `comctl32`：`SetWindowSubclass` 等窗口
+  子类化 API 需要显式链接，否则链接期报未解析外部符号
+
+### 变更
+
+- 最大化边框补偿的维护收敛到 `syncMargins()` 单一入口：样式应用、`WM_SIZE`、
+  `WM_DPICHANGED` 与窗口状态变化统一按原生 zoom 状态与 Qt 全屏状态判定，
+  不再由各调用方分别推导
+- 测试补充 Markdown 标题链接与纯文本标签的命中断言；Windows 专用辅助函数
+  收入平台宏，供非 Windows 编译检查使用
+
+### 构建
+
+- CI 增加 Ubuntu + Qt 6 编译作业：构建库、测试与示例并跑 ctest（非 Windows
+  上测试进程自行跳过），持续保证非 Windows 平台可编译
+
 ## [1.5.0] - 2026-12-07
 
 ### 修复

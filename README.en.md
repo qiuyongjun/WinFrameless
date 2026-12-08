@@ -120,7 +120,7 @@ This matches [`examples/minimal`](examples/minimal). To build and run it, see [B
 | Window types | `QWidget` only (`QMainWindow` / `QDialog` / `QWidget`); **QML is not supported** |
 | Compiler | MSVC 2015+; MinGW builds, but is not covered by CI |
 
-Other platforms compile, but the enhancements are Windows-only; check `winframeless::FramelessWindow::isSupported()`. CI runs MSVC 2022 with Qt 5.15 and 6.9 against the library, examples, ctest and the qmake project.
+Other platforms compile, but the enhancements are Windows-only; check `winframeless::FramelessWindow::isSupported()`. CI runs MSVC 2022 with Qt 5.15 and 6.9 against the library, examples, ctest and the qmake project, plus an Ubuntu + Qt 6 compile job that keeps non-Windows builds green.
 
 ## Notes
 

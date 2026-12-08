@@ -53,7 +53,7 @@ include(path/to/src/winframeless.pri)
 
 ### 直接复制源码
 
-把 `src/` 下的头文件和 cpp 加入工程，并链接 `dwmapi`、`user32`。
+把 `src/` 下的头文件和 cpp 加入工程，并链接 `dwmapi`、`user32`、`comctl32`（`comctl32` 提供 `SetWindowSubclass` 等窗口子类化 API）。
 
 ## 支持范围
 
@@ -199,7 +199,7 @@ ctest --preset msvc
 
 qmake 用户：`cd examples/demo && qmake demo.pro && nmake`（MinGW 用 `mingw32-make`），也可以用 Qt Creator 打开 `examples/demo/demo.pro`。
 
-CI 覆盖范围：MSVC 2022 + Qt 5.15 / 6.9，包含库、示例、ctest（100%/150%/200% 缩放各一轮）、qmake 两条构建路径，以及安装后由独立工程 `tests/consumer` 通过 `find_package` 接入的验证；配置阶段还会校验 `WINFRAMELESS_QT_VERSION` 实际解析的主版本。Qt 5.9 与 MinGW 是兼容目标，没有持续回归——遇到问题请附上编译器版本提 issue。
+CI 覆盖范围：MSVC 2022 + Qt 5.15 / 6.9，包含库、示例、ctest（100%/150%/200% 缩放各一轮）、qmake 两条构建路径，以及安装后由独立工程 `tests/consumer` 通过 `find_package` 接入的验证；配置阶段还会校验 `WINFRAMELESS_QT_VERSION` 实际解析的主版本。另有一个 Ubuntu + Qt 6 的编译作业，保证非 Windows 平台持续可编译。Qt 5.9 与 MinGW 是兼容目标，没有持续回归——遇到问题请附上编译器版本提 issue。
 
 ## 构建选项
 
