@@ -7,7 +7,7 @@
 | 平台 | Windows 10/11；Qt 5 构建可低至 Windows 7 |
 | Qt | Qt 5.9+ / Qt 6，C++11 起 |
 | 窗口 | `QWidget` 体系（`QMainWindow` / `QDialog` / `QWidget`）；**不支持 QML** |
-| 编译器 | MSVC 2015+；MinGW 可编译，但未纳入 CI |
+| 编译器 | MSVC 2015+；MinGW 8.1 + Qt 5.15.2 纳入 CI |
 
 非 Windows 平台可以编译，但不会启用无边框增强。注意 `install()` 仍会设置 `Qt::FramelessWindowHint`，窗口会变成无边框，却没有原生拖动、缩放与阴影；需要原生行为时先用 `winframeless::FramelessWindow::isSupported()` 判断。
 
@@ -199,7 +199,7 @@ ctest --preset msvc
 
 qmake 用户：`cd examples/demo && qmake demo.pro && nmake`（MinGW 用 `mingw32-make`），也可以用 Qt Creator 打开 `examples/demo/demo.pro`。
 
-CI 覆盖范围：MSVC 2022 + Qt 5.15 / 6.9，包含库、示例、ctest（100%/150%/200% 缩放各一轮）、qmake 两条构建路径，以及安装后由独立工程 `tests/consumer` 通过 `find_package` 接入的验证；配置阶段还会校验 `WINFRAMELESS_QT_VERSION` 实际解析的主版本。另有一个 Ubuntu + Qt 6 的编译作业，保证非 Windows 平台持续可编译。Qt 5.9 与 MinGW 是兼容目标，没有持续回归——遇到问题请附上编译器版本提 issue。
+CI 覆盖范围：MSVC 2022 + Qt 5.9.9 / 5.15 / 6.9，以及 MinGW 8.1 + Qt 5.15.2；包含库、示例、ctest（100%/150%/200% 缩放各一轮）、qmake 演示构建，以及安装后由独立工程 `tests/consumer` 通过 `find_package` 接入的验证；配置阶段还会校验 `WINFRAMELESS_QT_VERSION` 实际解析的主版本。另有一个 Ubuntu + Qt 6 的编译作业，保证非 Windows 平台持续可编译。Qt 5.9.9 使用 MSVC 2017 预编译包搭配 runner 的 MSVC 2022 编译器（二进制兼容）验证；Qt 5.9 以下版本仍是兼容目标，遇到问题请附上编译器版本提 issue。
 
 ## 构建选项
 

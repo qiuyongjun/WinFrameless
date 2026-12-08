@@ -118,9 +118,9 @@ This matches [`examples/minimal`](examples/minimal). To build and run it, see [B
 | Platform | Windows 10/11; Qt 5 builds can go down to Windows 7 |
 | Qt | Qt 5.9+ / Qt 6, C++11 and later |
 | Window types | `QWidget` only (`QMainWindow` / `QDialog` / `QWidget`); **QML is not supported** |
-| Compiler | MSVC 2015+; MinGW builds, but is not covered by CI |
+| Compiler | MSVC 2015+; MinGW 8.1 + Qt 5.15.2 is covered by CI |
 
-Other platforms compile, but the enhancements are Windows-only; check `winframeless::FramelessWindow::isSupported()`. CI runs MSVC 2022 with Qt 5.15 and 6.9 against the library, examples, ctest and the qmake project, plus an Ubuntu + Qt 6 compile job that keeps non-Windows builds green.
+Other platforms compile, but the enhancements are Windows-only; check `winframeless::FramelessWindow::isSupported()`. CI runs MSVC 2022 with Qt 5.9.9, 5.15 and 6.9 against the library, examples, ctest and the qmake project, plus a Qt 5.15.2 + MinGW 8.1 job and an Ubuntu + Qt 6 compile job that keeps non-Windows builds green.
 
 ## Notes
 
