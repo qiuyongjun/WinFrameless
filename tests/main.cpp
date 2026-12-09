@@ -7,10 +7,12 @@
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMargins>
 #include <QPointer>
 #include <QPixmap>
@@ -177,6 +179,13 @@ void runHitTestingScenario()
     auto *linkLabel = new QLabel("<a href=\"#\">link</a>", titleBar);
     linkLabel->setTextFormat(Qt::RichText);
     linkLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    // QLabel 包裹输入控件（带外框的搜索框写法）：点击必须交给输入框。
+    auto *inputFrame = new QLabel(titleBar);
+    auto *lineEdit = new QLineEdit(inputFrame);
+    lineEdit->setFixedSize(72, 24);
+    auto *inputLayout = new QHBoxLayout(inputFrame);
+    inputLayout->setContentsMargins(0, 0, 0, 0);
+    inputLayout->addWidget(lineEdit);
     auto *minButton = new QPushButton("-", titleBar);
     auto *maxButton = new QPushButton("[]", titleBar);
     minButton->setFixedSize(28, 28);
@@ -189,6 +198,7 @@ void runHitTestingScenario()
     barLayout->addWidget(selectableLabel);
     barLayout->addWidget(linkLabel);
     barLayout->addStretch();
+    barLayout->addWidget(inputFrame);
     barLayout->addWidget(minButton);
     barLayout->addWidget(maxButton);
 
@@ -245,6 +255,8 @@ void runHitTestingScenario()
     const QPoint linkPos = linkLabel->mapTo(&window, linkLabel->rect().center());
     check("selectable label interactive", hitTest(&window, selectablePos), HTCLIENT);
     check("link label interactive", hitTest(&window, linkPos), HTCLIENT);
+    const QPoint inputPos = lineEdit->mapTo(&window, lineEdit->rect().center());
+    check("label wrapped input interactive", hitTest(&window, inputPos), HTCLIENT);
 
     check("minimize button", hitTest(&window, minPos), HTCLIENT);
     check("maximize button", hitTest(&window, maxPos), HTMAXBUTTON);
@@ -812,6 +824,30 @@ void runTitleBarScenario()
     barWindow.show();
     spinUntil([&barWindow]() { return barWindow.internalWinId() != 0; });
 
+    // 字体变化后标题必须按新字体重新省略：宽度不变也不能保留旧字形的截断位置。
+    bar->setTitle(QString(200, QLatin1Char('W')));
+    QCoreApplication::processEvents();
+    QLabel *titleLabel = nullptr;
+    for (QLabel *label : bar->findChildren<QLabel *>()) {
+        if (!label->text().isEmpty())
+            titleLabel = label;
+    }
+    check("titlebar elides long title",
+          (titleLabel && titleLabel->text().endsWith(QChar(0x2026))) ? 1 : 0, 1);
+    const QString elidedBefore = titleLabel ? titleLabel->text() : QString();
+    const int titleWidthBefore = titleLabel ? titleLabel->width() : 0;
+    if (titleLabel) {
+        QFont larger = titleLabel->font();
+        larger.setPointSizeF(larger.pointSizeF() * 1.5);
+        titleLabel->setFont(larger);
+    }
+    QCoreApplication::processEvents();
+    check("titlebar font change keeps width",
+          (titleLabel && titleLabel->width() == titleWidthBefore) ? 1 : 0, 1);
+    check("titlebar re-elides on font change",
+          (titleLabel && titleLabel->text() != elidedBefore) ? 1 : 0, 1);
+    bar->setTitle(QStringLiteral("Hello"));
+
     // 自动图标：宿主 windowIcon 变化应同步到 TitleBar。
     QPixmap hostIcon(16, 16);
     hostIcon.fill(Qt::red);
@@ -897,6 +933,17 @@ void runTitleBarScenario()
     check("new titlebar maximizes", IsZoomed(barHwnd) ? 1 : 0, 1);
     SendMessage(barHwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
     spinUntil([&barHwnd]() { return IsZoomed(barHwnd) == FALSE; });
+
+    // 手动销毁 helper 时，已接线且存活的 TitleBar 必须同步复位悬停高亮：
+    // 析构先断开信号，若不复位镜像状态，该区域由系统接管，高亮不会自愈。
+    barWindow.layout()->activate();
+    SendMessage(barHwnd, WM_NCMOUSEMOVE, HTMAXBUTTON,
+                screenLParam(&barWindow,
+                             secondMax->mapTo(&barWindow, secondMax->rect().center())));
+    check("hover before helper destroy", secondBar->isMaximizeButtonHovered() ? 1 : 0, 1);
+    delete barHelper;
+    check("hover reset on helper destroy",
+          secondBar->isMaximizeButtonHovered() ? 0 : 1, 1);
 
     // 普通标题栏：attach(titleBar) 不得清空用户手动设置的按钮（旧行为会清空）。
     QWidget plainWindow;

@@ -2,9 +2,14 @@
 #include "winframeless_titlebar.h"
 
 #include <QAbstractButton>
+#include <QAbstractScrollArea>
+#include <QAbstractSlider>
+#include <QAbstractSpinBox>
+#include <QComboBox>
 #include <QDebug>
 #include <QEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTimer>
@@ -186,6 +191,26 @@ bool documentHasAnchor(const QTextDocument &doc)
     return false;
 }
 
+// 输入/交互控件必须保留鼠标事件；QLabel 也可能被用作这类控件的外框，
+// 只按祖先链里有没有 QLabel 判定会把包裹其中的输入控件误判成拖动区域。
+bool isInteractiveWidget(const QWidget *widget)
+{
+    if (qobject_cast<const QAbstractButton *>(widget))
+        return true;
+    if (qobject_cast<const QLineEdit *>(widget))
+        return true;
+    if (qobject_cast<const QAbstractSpinBox *>(widget))
+        return true;
+    if (qobject_cast<const QComboBox *>(widget))
+        return true;
+    if (qobject_cast<const QAbstractSlider *>(widget))
+        return true;
+    if (qobject_cast<const QAbstractScrollArea *>(widget))
+        return true;
+    // 未列出的自定义控件按焦点策略兜底：只有不接受焦点的纯展示控件参与拖动。
+    return widget->focusPolicy() != Qt::NoFocus;
+}
+
 // QLabel 默认自带 LinksAccessibleByMouse，但纯文本标签并没有可点击内容：
 // 只有文本实际包含锚点时才需要保留鼠标交互，否则普通标题标签会失去拖动。
 bool labelHasClickableLink(const QLabel *label)
@@ -244,7 +269,10 @@ FramelessWindow::~FramelessWindow()
 {
     // 析构期间不得再向外部发信号：宿主通常先 delete ui、再析构成员 helper，
     // 此时挂在宿主对象上的槽仍处于连接状态，收到悬停变化会访问已释放的控件。
-    // 先断开以本对象为发送方的所有连接，再复位内部状态。
+    // 但已接线的 TitleBar 可能比 helper 活得久（手动销毁 helper），信号断开后
+    // 收不到复位通知，悬停高亮会残留；因此先直接复位其镜像状态，再断开连接。
+    if (TitleBar *bar = qobject_cast<TitleBar *>(m_wiredTitleBar.data()))
+        bar->setMaximizeButtonHovered(false);
     disconnect();
     // 按钮控件可能比 helper 活得久：先撤销按压/捕获与悬停态，避免残留按下或高亮。
     cancelMaximizeButtonPress();
@@ -714,9 +742,12 @@ bool FramelessWindow::isDragWidget(QWidget *widget) const
     if (!m_autoDetectDragWidgets)
         return false;
 
-    // 先确认整条祖先链没有交互控件：QLabel 若被放进按钮里，点击仍应交给按钮。
-    for (QWidget *current = widget; current; current = current->parentWidget()) {
-        if (qobject_cast<QAbstractButton *>(current))
+    // 先排除标题栏内部的交互控件：QLabel 若被放进按钮里，或反过来包裹输入框，
+    // 点击都应交给交互控件，而不是变成拖动窗口。扫描止于标题栏容器——宿主窗口
+    // 与标题栏容器自身的焦点策略与标题栏的拖动语义无关。
+    for (QWidget *current = widget; current && current != m_titleBar.data();
+         current = current->parentWidget()) {
+        if (isInteractiveWidget(current))
             return false;
     }
 

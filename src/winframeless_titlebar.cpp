@@ -30,6 +30,15 @@ protected:
         updateElidedText();
     }
 
+    // 字体变化会改变字体度量：宽度不变时也必须按新字体重新截断，
+    // 否则会残留旧字体的省略号位置，或把文字裁掉一截。
+    void changeEvent(QEvent *event) override
+    {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange)
+            updateElidedText();
+    }
+
 private:
     void updateElidedText()
     {
