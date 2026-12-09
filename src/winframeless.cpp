@@ -59,6 +59,12 @@ typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
 #endif
 static const DWORD kDwmcpDoNotRound = 1; // DWM_WINDOW_CORNER_PREFERENCE::DWMWCP_DONOTROUND
 
+// 较老的 SDK（如 Qt 5.15 附带的 MinGW 8.1）按 WINVER 裁剪消息定义，
+// 未声明该消息；消息本身由系统投递，仅需补齐常量。值取自 winuser.h。
+#ifndef WM_DPICHANGED
+#  define WM_DPICHANGED 0x02E0
+#endif
+
 AdjustWindowRectExForDpiFn resolveAdjustWindowRectExForDpi()
 {
     static AdjustWindowRectExForDpiFn fn = reinterpret_cast<AdjustWindowRectExForDpiFn>(
