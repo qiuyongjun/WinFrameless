@@ -82,6 +82,8 @@ include(path/to/src/winframeless.pri)
 | 自定义绘制的装饰控件 | 默认不可拖，用 `addDragWidget()` 加入 |
 | 最大化按钮 | 返回 `HTMAXBUTTON`，Win11 贴靠布局可用 |
 
+标题栏和最大化按钮被其他控件遮挡时，由上层控件接收鼠标事件。装饰性遮罩需要允许鼠标穿透时，可为其设置 `Qt::WA_TransparentForMouseEvents`。
+
 内容区可以放任意 `QWidget`，不需要额外接入。需要从菜单栏、标签栏等交互控件上拖动窗口时，只能拖它们之外的标题栏空白区或纯展示 `QLabel`；把交互控件加入 `addDragWidget()` 会同时拿走它的点击。
 
 ### 作为成员写法
@@ -143,7 +145,7 @@ connect(ui->btnClose, &QAbstractButton::clicked, this, &QWidget::close);
 | `install(window)` | 设好窗口标志并返回由窗口持有的实例，重复调用幂等；窗口已显示时仅在已正确接入时复用实例，否则返回 `nullptr`；标记为 `Q_REQUIRED_RESULT` |
 | `TitleBar` | 现成标题栏：图标、标题、三键、悬停与最大化字形，接 `attach()` 即用 |
 | `TitleBar` 按钮 | `setMinimizeButtonVisible` / `setMaximizeButtonVisible` / `setCloseButtonVisible` / `setMaximizeEnabled` |
-| `attach(titleBar)` | 注册调用方提供的标题栏；`TitleBar` 自动接线，普通标题栏保留已设按钮 |
+| `attach(titleBar)` | `TitleBar` 自动接线。换成普通标题栏会清除旧栏自动注册的按钮，保留手动指定的按钮 |
 | `attach(titleBar, maxButton)` | 显式注册最大化按钮；`nullptr` 清空；按钮建议放在标题栏内 |
 | `setResizable(bool)` | 是否允许缩放；关闭后同时失去最大化语义 |
 | `setAeroEnabled(bool)` | 系统阴影与最大化语义的总开关 |

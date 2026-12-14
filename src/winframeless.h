@@ -10,9 +10,11 @@
 #include <QPoint>
 #include <QPointer>
 #include <QRect>
+#include <QSharedPointer>
 #include <QtGlobal>
 
 class QEvent;
+class QLabel;
 class QWidget;
 
 // 版本号以本头文件为单一出处：CMake 在配置阶段解析这三个宏生成包版本，
@@ -70,7 +72,7 @@ public:
     // QWidget，其空白区域与纯展示 QLabel 会成为拖动/双击最大化区域（允许鼠标
     // 选择文本或点击链接的标签保持交互），通常放在窗口顶部。
     // 若标题栏是 winframeless::TitleBar，会自动接管它的最大化按钮与悬停反馈；
-    // 普通标题栏保留手动 setMaximizeButton() 设置的按钮。
+    // 换成普通标题栏会清除旧栏自动注册的按钮，保留手动指定的按钮。
     void attach(QWidget *titleBar);
 
     // 显式指定最大化按钮；maximizeButton 传 nullptr 表示清除已设置的按钮。
@@ -162,8 +164,8 @@ private:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
     void syncMaximizeButtonHint();
-    // 标题栏是 TitleBar 时接线：最大化按钮、悬停信号、maximizeRequested。
-    void wireTitleBar(QWidget *titleBar);
+    // 自动注册的按钮随标题栏解绑，手动指定的按钮可以独立于标题栏。
+    void bindMaximizeButton(QWidget *button, bool automatic);
     // 把"当前窗口能否最大化"同步给 TitleBar，避免留下一个点不动的按钮。
     void syncTitleBarMaximizeState();
     // 最大化语义被关闭时把窗口从最大化状态还原，供 setResizable/setAeroEnabled 调用。
@@ -179,16 +181,19 @@ private:
     bool canMaximize() const;
     bool isDragWidget(QWidget *widget) const;
     bool isListedDragWidget(QWidget *widget) const;
+    bool labelHasClickableLink(const QLabel *label) const;
 
     // 最大化按钮相关：命中判定与悬停状态。
     // 坐标均为宿主窗口客户区的 Qt 逻辑像素（由原生消息坐标换算而来）。
     bool isMaximizeButtonPoint(const QPoint &windowPos) const;
+    bool isMaximizeButtonHit(QWidget *hit) const;
     void updateMaximizeButtonHover(bool inside);
     // 按下后由本类自己持有鼠标捕获：系统默认处理被吞掉后不会再有捕获，
     // 指针移出窗口再松手就会丢掉 WM_NCLBUTTONUP，按钮将停在按下态。
     void pressMaximizeButton();
     void finishMaximizeButtonPress(const QPoint &windowPos);
     void cancelMaximizeButtonPress();
+    void releaseMouseCapture();
     void releaseMaximizeButton();
 
 #ifdef Q_OS_WIN
@@ -213,7 +218,9 @@ private:
 
     QPointer<QWidget> m_owner;
     QPointer<QWidget> m_titleBar;
-    QPointer<QWidget> m_wiredTitleBar;
+    // 沿用旧版 m_wiredTitleBar 的位置与大小，避免改变 DLL 使用方的成员偏移。
+    struct TitleBarState;
+    QSharedPointer<TitleBarState> m_titleBarState;
     QPointer<QWidget> m_maximizeButton;
     QList<QPointer<QWidget> > m_dragWidgets;
     int m_borderWidth;

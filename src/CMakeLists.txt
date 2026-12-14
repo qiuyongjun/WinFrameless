@@ -1,8 +1,10 @@
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-# 版本号从公开头文件解析，避免 CMakeLists 与头文件各写一份导致漂移。
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/winframeless.h" WINFRAMELESS_HEADER)
+# file(READ) 不会自动追踪配置依赖，仅修改版本头时也要重新生成包版本。
+set(_version_header "${CMAKE_CURRENT_SOURCE_DIR}/winframeless.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_version_header}")
+file(READ "${_version_header}" WINFRAMELESS_HEADER)
 foreach(_part MAJOR MINOR PATCH)
     string(REGEX MATCH "#define WINFRAMELESS_VERSION_${_part} ([0-9]+)"
            _match "${WINFRAMELESS_HEADER}")
@@ -81,7 +83,11 @@ option(WINFRAMELESS_INSTALL "Generate install rules for WinFrameless"
 # 不写死 STATIC：尊重标准的 BUILD_SHARED_LIBS，需要 DLL 的接入方无需改源码。
 add_library(WinFrameless
     winframeless.cpp
+    winframeless_hittest.cpp
+    winframeless_margins.cpp
+    winframeless_native.cpp
     winframeless.h
+    winframeless_p.h
     winframeless_export.h
     winframeless_titlebar.cpp
     winframeless_titlebar.h

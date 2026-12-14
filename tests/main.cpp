@@ -6,6 +6,7 @@
 #include <QColor>
 #include <QDialog>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFont>
 #include <QHBoxLayout>
@@ -404,6 +405,132 @@ void runHitTestingScenario()
     check("external margins restore normal", IsZoomed(hwnd) ? 0 : 1, 1);
     check("external margins adopted",
           window.contentsMargins() == QMargins(6, 6, 6, 6) ? 1 : 0, 1);
+
+    // 按下后直接销毁按钮，不再投递松手或移出消息，捕获和高亮必须同步解除。
+    layout->activate();
+    const QPoint pressPos = maxButton->mapTo(&window, maxButton->rect().center());
+    SendMessage(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, screenLParam(&window, pressPos));
+    check("capture before button deletion", GetCapture() == hwnd ? 1 : 0, 1);
+    check("hover before button deletion", hovered ? 1 : 0, 1);
+    delete maxButton;
+    check("deleted button drops capture", GetCapture() == hwnd ? 1 : 0, 0);
+    check("deleted button clears hover", hovered ? 1 : 0, 0);
+}
+
+// 遮罩与标题栏同级，只有允许鼠标穿透时才能命中其下方的拖动区和按钮。
+void runOverlayScenario()
+{
+    QWidget window;
+    window.resize(320, 180);
+    auto *helper = winframeless::FramelessWindow::install(&window);
+    QWidget bar(&window);
+    bar.setGeometry(10, 8, 300, 32);
+    QPushButton button(&bar);
+    button.setGeometry(244, 0, 46, 32);
+    QLabel glyph(QStringLiteral("+"), &button);
+    glyph.setGeometry(button.rect());
+    helper->attach(&bar, &button);
+    QWidget overlay(&window);
+    overlay.setGeometry(bar.geometry());
+    window.show();
+    spinUntil([&window]() { return window.internalWinId() != 0; });
+
+    const QPoint dragPos = bar.mapTo(&window, bar.rect().center());
+    const QPoint buttonPos = glyph.mapTo(&window, glyph.rect().center());
+    check("overlay blocks drag", hitTest(&window, dragPos), HTCLIENT);
+    check("overlay blocks maximize", hitTest(&window, buttonPos), HTCLIENT);
+
+    overlay.setAttribute(Qt::WA_TransparentForMouseEvents);
+    check("transparent overlay permits drag", hitTest(&window, dragPos), HTCAPTION);
+    check("button child permits maximize", hitTest(&window, buttonPos), HTMAXBUTTON);
+
+    int clicks = 0;
+    QObject::connect(&button, &QPushButton::clicked, &window, [&clicks]() { ++clicks; });
+    const HWND hwnd = reinterpret_cast<HWND>(window.winId());
+    SendMessage(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, screenLParam(&window, buttonPos));
+    check("press through overlay", button.isDown() ? 1 : 0, 1);
+    overlay.setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    SendMessage(hwnd, WM_LBUTTONUP, 0, clientLParam(&window, buttonPos));
+    QCoreApplication::sendPostedEvents(&button, QEvent::MetaCall);
+    check("covered release drops click", clicks, 0);
+    check("covered release clears down", button.isDown() ? 1 : 0, 0);
+
+    // 松手时遮罩出现，接入方在悬停结束的回调里同步卸载 helper。
+    overlay.hide();
+    QPointer<winframeless::FramelessWindow> guard(helper);
+    QObject::connect(helper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                     &window, [helper](bool hovered) {
+        if (!hovered)
+            delete helper;
+    });
+    SendMessage(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, screenLParam(&window, buttonPos));
+    check("capture before callback", GetCapture() == hwnd ? 1 : 0, 1);
+    overlay.show();
+    SendMessage(hwnd, WM_LBUTTONUP, 0, clientLParam(&window, buttonPos));
+    check("helper deleted on release", guard.isNull() ? 1 : 0, 1);
+    check("callback releases capture", GetCapture() == hwnd ? 1 : 0, 0);
+    check("callback clears down", button.isDown() ? 1 : 0, 0);
+}
+
+// 单独销毁内置按钮后，标题栏仍然会收到窗口状态和设置变化。
+void runBuiltInButtonDeletionScenario()
+{
+    QWidget window;
+    window.resize(320, 180);
+    auto *helper = winframeless::FramelessWindow::install(&window);
+    winframeless::TitleBar bar(&window);
+    bar.resize(window.width(), bar.height());
+    helper->attach(&bar);
+    window.show();
+    QCoreApplication::processEvents();
+
+    QWidget *button = bar.maximizeButton();
+    const QPoint pos = button->mapTo(&window, button->rect().center());
+    const HWND hwnd = reinterpret_cast<HWND>(window.winId());
+    SendMessage(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, screenLParam(&window, pos));
+    check("built-in button initially hovered", bar.isMaximizeButtonHovered() ? 1 : 0, 1);
+    delete button;
+    check("built-in button cleared", bar.maximizeButton() == nullptr ? 1 : 0, 1);
+    check("built-in hover reset", bar.isMaximizeButtonHovered() ? 1 : 0, 0);
+    check("built-in capture reset", GetCapture() == hwnd ? 1 : 0, 0);
+    helper->setResizable(false);
+    helper->setResizable(true);
+    check("deleted button stays unavailable", bar.isMaximizeEnabled() ? 1 : 0, 0);
+}
+
+// 同一标签修改文本或切换解析格式后，命中结果必须同步变化。
+void runLabelChangeScenario()
+{
+    QWidget window;
+    window.resize(320, 180);
+    auto *helper = winframeless::FramelessWindow::install(&window);
+    QWidget bar(&window);
+    bar.setGeometry(0, 0, 320, 32);
+    QLabel label(&bar);
+    label.setGeometry(bar.rect());
+    label.setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+    label.setTextFormat(Qt::RichText);
+    label.setText(QStringLiteral("<a href='#'>link</a>"));
+    helper->attach(&bar);
+    window.show();
+    spinUntil([&window]() { return window.internalWinId() != 0; });
+
+    const QPoint pos = label.mapTo(&window, label.rect().center());
+    check("HTML link interactive", hitTest(&window, pos), HTCLIENT);
+    label.setTextFormat(Qt::PlainText);
+    check("HTML as plain text draggable", hitTest(&window, pos), HTCAPTION);
+    label.setTextFormat(Qt::RichText);
+    check("HTML link restored", hitTest(&window, pos), HTCLIENT);
+    label.setText(QStringLiteral("<b>text</b>"));
+    check("HTML link removed", hitTest(&window, pos), HTCAPTION);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+    label.setText(QStringLiteral("[link](https://example.com)"));
+    check("Markdown as HTML draggable", hitTest(&window, pos), HTCAPTION);
+    label.setTextFormat(Qt::MarkdownText);
+    check("Markdown link recognized", hitTest(&window, pos), HTCLIENT);
+    label.setText(QStringLiteral("**text**"));
+    check("Markdown link removed", hitTest(&window, pos), HTCAPTION);
+#endif
 }
 
 void runMarkdownLabelScenario()
@@ -906,6 +1033,14 @@ void runTitleBarScenario()
     SendMessage(barHwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&barWindow, barMaxPos));
     check("titlebar hover before swap", bar->isMaximizeButtonHovered() ? 1 : 0, 1);
 
+    // 接入方也可能使用同一对对象作为信号源和上下文，换栏不能误断这些连接。
+    int externalRequests = 0;
+    bool externalHover = false;
+    QObject::connect(bar, &winframeless::TitleBar::maximizeRequested, barHelper,
+                     [&externalRequests]() { ++externalRequests; });
+    QObject::connect(barHelper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                     bar, [&externalHover](bool hovered) { externalHover = hovered; });
+
     auto *secondBar = new winframeless::TitleBar(&barWindow);
     secondBar->setTitle(QStringLiteral("Second"));
     titleLayout->addWidget(secondBar);
@@ -915,6 +1050,7 @@ void runTitleBarScenario()
 
     // 旧标题栏的点击不再触发最大化（接线已断开）。
     static_cast<QAbstractButton *>(barMax)->click();
+    check("external request connection kept", externalRequests, 1);
     processEventsFor(100);
     check("old titlebar click inert", IsZoomed(barHwnd) ? 0 : 1, 1);
 
@@ -926,6 +1062,7 @@ void runTitleBarScenario()
     SendMessage(barHwnd, WM_NCMOUSEMOVE, HTMAXBUTTON,
                 screenLParam(&barWindow, secondMaxPos));
     check("new titlebar hover wired", secondBar->isMaximizeButtonHovered() ? 1 : 0, 1);
+    check("external hover connection kept", externalHover ? 1 : 0, 1);
     SendMessage(barHwnd, WM_NCMOUSELEAVE, 0, 0);
 
     static_cast<QAbstractButton *>(secondMax)->click();
@@ -949,6 +1086,12 @@ void runTitleBarScenario()
     QWidget plainWindow;
     auto *plainHelper = winframeless::FramelessWindow::install(&plainWindow);
     auto *plainBar = new QWidget(&plainWindow);
+    auto *builtInBar = new winframeless::TitleBar(&plainWindow);
+    plainHelper->attach(builtInBar);
+    plainHelper->attach(plainBar);
+    check("plain bar drops automatic button",
+          plainHelper->maximizeButton() == nullptr ? 1 : 0, 1);
+    plainHelper->attach(builtInBar);
     auto *manualMax = new QPushButton(&plainWindow);
     plainHelper->setMaximizeButton(manualMax);
     plainHelper->attach(plainBar);
@@ -1055,6 +1198,9 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
 
     runHitTestingScenario();
+    runOverlayScenario();
+    runBuiltInButtonDeletionScenario();
+    runLabelChangeScenario();
     runMarkdownLabelScenario();
     runInstallLifecycleScenario(app);
     runFullscreenScenario(app);

@@ -196,6 +196,13 @@ TitleBar::TitleBar(QWidget *parent) :
             host->showMinimized();
     });
     connect(m_maxButton, &QAbstractButton::clicked, this, &TitleBar::maximizeRequested);
+    // 早于 helper 的销毁回调清空引用，避免悬停复位时再访问正在析构的按钮。
+    connect(m_maxButton, &QObject::destroyed, this, [this]() {
+        if (qobject_cast<TitleBar *>(this)) {
+            m_maxButton = nullptr;
+            m_maximizeHovered = false;
+        }
+    });
     connect(m_closeButton, &QAbstractButton::clicked, this, [this]() {
         if (QWidget *host = window())
             host->close();
@@ -259,7 +266,8 @@ void TitleBar::setMinimizeButtonVisible(bool visible)
 
 void TitleBar::setMaximizeButtonVisible(bool visible)
 {
-    m_maxButton->setVisible(visible);
+    if (m_maxButton)
+        m_maxButton->setVisible(visible);
 }
 
 void TitleBar::setCloseButtonVisible(bool visible)
@@ -269,6 +277,8 @@ void TitleBar::setCloseButtonVisible(bool visible)
 
 void TitleBar::setMaximizeEnabled(bool enabled)
 {
+    if (!m_maxButton)
+        return;
     if (!enabled)
         setMaximizeButtonHovered(false);
     m_maxButton->setEnabled(enabled);
@@ -277,11 +287,13 @@ void TitleBar::setMaximizeEnabled(bool enabled)
 
 bool TitleBar::isMaximizeEnabled() const
 {
-    return m_maxButton->isEnabled();
+    return m_maxButton && m_maxButton->isEnabled();
 }
 
 void TitleBar::setMaximizeButtonHovered(bool hovered)
 {
+    if (!m_maxButton)
+        return;
     m_maximizeHovered = hovered;
     m_maxButton->setHovered(hovered);
 }
@@ -303,6 +315,8 @@ void TitleBar::updateIconFromWindow()
 
 void TitleBar::updateMaximizeGlyph()
 {
+    if (!m_maxButton)
+        return;
     QWidget *host = window();
     const bool maximized = host && host->isMaximized();
     m_maxButton->setType(maximized ? TitleBarButton::Restore : TitleBarButton::Maximize);

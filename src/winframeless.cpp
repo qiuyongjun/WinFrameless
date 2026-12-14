@@ -1,255 +1,20 @@
-#include "winframeless.h"
+#include "winframeless_p.h"
 #include "winframeless_titlebar.h"
 
 #include <QAbstractButton>
-#include <QAbstractScrollArea>
-#include <QAbstractSlider>
-#include <QAbstractSpinBox>
-#include <QComboBox>
 #include <QDebug>
 #include <QEvent>
-#include <QLabel>
-#include <QLineEdit>
-#include <QTextBlock>
-#include <QTextDocument>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QWidget>
-#include <QtMath>
-
-// 系统头文件必须位于命名空间之外：否则 Win32 声明会被包进 winframeless，
-// 同一编译单元后续任何需要全局 Windows 声明的头文件都会编译失败。
-#ifdef Q_OS_WIN
-#include <Windows.h>
-#include <commctrl.h>
-#include <dwmapi.h>
-#include <windowsx.h>
-#endif
 
 namespace winframeless {
 
-#ifdef Q_OS_WIN
-
-namespace {
-
-// SetWindowSubclass 的登记 ID：同一窗口由本库只登记一次，值仅在本库内区分用。
-const UINT_PTR kWinFramelessSubclassId = 0x5746; // 'WF'
-
-// Qt 5.11.1 的 nativeEvent 参数是 MSG* 的指针，其余版本直接是 MSG*。
-MSG *windowsMessage(void *message)
-{
-#if (QT_VERSION == QT_VERSION_CHECK(5, 11, 1))
-    return *reinterpret_cast<MSG **>(message);
-#else
-    return reinterpret_cast<MSG *>(message);
-#endif
-}
-
-// AdjustWindowRectEx 不感知 DPI（按主显示器 DPI 计算），窗口在缩放不同的显示器上
-// 最大化时会与按窗口自身 DPI 的换算不一致。Win10 1607+ 提供 ForDpi 版本，但更早
-// 系统没有该导出符号，静态导入会导致程序无法加载，故按需动态解析，失败时回退。
-typedef BOOL (WINAPI *AdjustWindowRectExForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
-typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
-
-// Win11 起系统会给带 WS_THICKFRAME 的顶层窗口加约 8px 圆角。本方案让客户区直通
-// 窗口矩形（WM_NCCALCSIZE 返回 0），圆角会直接裁掉窗口四角的内容（深色标题栏
-// 两角出现缺口），故显式关闭圆角。该属性在 Win10 上不被识别，调用返回失败，
-// 忽略即可，无需按系统版本分支。
-#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
-#  define DWMWA_WINDOW_CORNER_PREFERENCE 33
-#endif
-static const DWORD kDwmcpDoNotRound = 1; // DWM_WINDOW_CORNER_PREFERENCE::DWMWCP_DONOTROUND
-
-// 较老的 SDK（如 Qt 5.15 附带的 MinGW 8.1）按 WINVER 裁剪消息定义，
-// 未声明该消息；消息本身由系统投递，仅需补齐常量。值取自 winuser.h。
-#ifndef WM_DPICHANGED
-#  define WM_DPICHANGED 0x02E0
-#endif
-
-AdjustWindowRectExForDpiFn resolveAdjustWindowRectExForDpi()
-{
-    static AdjustWindowRectExForDpiFn fn = reinterpret_cast<AdjustWindowRectExForDpiFn>(
-            GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi"));
-    return fn;
-}
-
-UINT dpiOfWindow(HWND hwnd)
-{
-    if (!hwnd)
-        return 0;
-
-    static GetDpiForWindowFn fn = reinterpret_cast<GetDpiForWindowFn>(
-            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-    return fn ? fn(hwnd) : 0;
-}
-
-// 命中判断统一在宿主窗口的客户区坐标系里进行：Qt 的全局逻辑坐标按屏幕保留
-// 各自的原点（副屏逻辑原点并不等于物理原点除以 DPR），直接缩放全局坐标在
-// 原点非零、缩放不同的屏幕上会出现偏移。因此先用 ScreenToClient 把消息坐标
-// 转为客户区物理像素，再按窗口自身 DPR 换算为逻辑像素。
-// 换算必须向下取整：客户区最后一个物理像素（200% 下即 x = 2W-1）除以 DPR
-// 恰为 W-0.5，四舍五入会得到 W，落到窗口矩形之外，右侧/底部边缘失去缩放命中。
-QPoint qtLocalPosFromPhysical(QWidget *owner, int x, int y)
-{
-    const qreal dpr = owner->devicePixelRatioF();
-    return QPoint(qFloor(x / dpr), qFloor(y / dpr));
-}
-
-// 非客户区鼠标消息与 WM_NCHITTEST 的 lParam 都是屏幕物理像素。
-QPoint qtLocalPos(HWND hwnd, QWidget *owner, LPARAM lParam)
-{
-    POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-    if (!hwnd || !ScreenToClient(hwnd, &pt))
-        return QPoint();
-
-    return qtLocalPosFromPhysical(owner, pt.x, pt.y);
-}
-
-// 窗口持有捕获时鼠标消息按客户区投递，lParam 已是客户区物理像素。
-QPoint qtLocalPosFromClient(QWidget *owner, LPARAM lParam)
-{
-    return qtLocalPosFromPhysical(owner, GET_X_LPARAM(lParam),
-                                  GET_Y_LPARAM(lParam));
-}
-
-// 缩放边缘命中：返回对应的 HT* 命中码，未命中返回 0。
-// 宽/高任一方向被固定尺寸锁定时，该方向不参与缩放。
-FramelessWindow::NativeEventResult frameResizeHitCode(const QRect &windowRect,
-                                                      int border,
-                                                      bool resizeWidth,
-                                                      bool resizeHeight,
-                                                      const QPoint &pos)
-{
-    if (!windowRect.contains(pos))
-        return 0;
-
-    const int x = pos.x();
-    const int y = pos.y();
-    const bool left = x < border;
-    const bool right = x >= windowRect.width() - border;
-    const bool top = y < border;
-    const bool bottom = y >= windowRect.height() - border;
-
-    if (resizeWidth && resizeHeight) {
-        if (left && top)
-            return HTTOPLEFT;
-        if (right && top)
-            return HTTOPRIGHT;
-        if (left && bottom)
-            return HTBOTTOMLEFT;
-        if (right && bottom)
-            return HTBOTTOMRIGHT;
-    }
-    if (resizeWidth && left)
-        return HTLEFT;
-    if (resizeWidth && right)
-        return HTRIGHT;
-    if (resizeHeight && top)
-        return HTTOP;
-    if (resizeHeight && bottom)
-        return HTBOTTOM;
-    return 0;
-}
-
-// 系统最大化时被推到工作区外的缩放边框厚度：物理像素折算为逻辑像素。
-// 失败返回 false，调用方保持现有边距不变。
-bool maximizedFrameMargins(HWND hwnd, unsigned int dpi, qreal scale,
-                           QMargins *frames)
-{
-    // WM_DPICHANGED 已给出新 DPI 时直接用，否则查窗口所在显示器，
-    // 保证框架厚度（物理像素）与换算用的缩放因子处于同一 DPI 空间。
-    const UINT windowDpi = dpi > 0 ? dpi : dpiOfWindow(hwnd);
-
-    RECT frame = {0, 0, 0, 0};
-    const DWORD frameStyle = WS_OVERLAPPEDWINDOW & ~WS_CAPTION;
-    AdjustWindowRectExForDpiFn adjustForDpi = resolveAdjustWindowRectExForDpi();
-    const BOOL adjusted = (adjustForDpi && windowDpi > 0)
-            ? adjustForDpi(&frame, frameStyle, FALSE, 0, windowDpi)
-            : AdjustWindowRectEx(&frame, frameStyle, FALSE, 0);
-    if (!adjusted)
-        return false;
-
-    // 系统 DPI 只用于计算物理边框厚度；物理像素换算成 Qt 逻辑像素必须用
-    // 窗口实际 DPR——QT_SCALE_FACTOR 或 Qt 5 未开启高 DPI 缩放时，DPR 与
-    // 系统 DPI/96 并不相等。老系统无 GetDpiForWindow 且 WM_DPICHANGED 未
-    // 给出 DPI 时，帧尺寸来自按 System DPI 计算的 AdjustWindowRectEx，
-    // 与窗口实际 DPI 不完全一致，仅作近似。
-    *frames = QMargins(
-        qRound(qAbs(static_cast<qreal>(frame.left)) / scale),
-        qRound(qAbs(static_cast<qreal>(frame.top)) / scale),
-        qRound(qAbs(static_cast<qreal>(frame.right)) / scale),
-        qRound(qAbs(static_cast<qreal>(frame.bottom)) / scale));
-    return true;
-}
-
-} // namespace
-#endif
-
-namespace {
-
-bool documentHasAnchor(const QTextDocument &doc)
-{
-    for (QTextBlock block = doc.begin(); block.isValid(); block = block.next()) {
-        for (QTextBlock::iterator it = block.begin(); !it.atEnd(); ++it) {
-            if (it.fragment().charFormat().isAnchor())
-                return true;
-        }
-    }
-    return false;
-}
-
-// 输入/交互控件必须保留鼠标事件；QLabel 也可能被用作这类控件的外框，
-// 只按祖先链里有没有 QLabel 判定会把包裹其中的输入控件误判成拖动区域。
-bool isInteractiveWidget(const QWidget *widget)
-{
-    if (qobject_cast<const QAbstractButton *>(widget))
-        return true;
-    if (qobject_cast<const QLineEdit *>(widget))
-        return true;
-    if (qobject_cast<const QAbstractSpinBox *>(widget))
-        return true;
-    if (qobject_cast<const QComboBox *>(widget))
-        return true;
-    if (qobject_cast<const QAbstractSlider *>(widget))
-        return true;
-    if (qobject_cast<const QAbstractScrollArea *>(widget))
-        return true;
-    // 未列出的自定义控件按焦点策略兜底：只有不接受焦点的纯展示控件参与拖动。
-    return widget->focusPolicy() != Qt::NoFocus;
-}
-
-// QLabel 默认自带 LinksAccessibleByMouse，但纯文本标签并没有可点击内容：
-// 只有文本实际包含锚点时才需要保留鼠标交互，否则普通标题标签会失去拖动。
-bool labelHasClickableLink(const QLabel *label)
-{
-    const Qt::TextFormat format = label->textFormat();
-    if (format == Qt::PlainText)
-        return false;
-
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-    // QLabel 对 MarkdownText 内部走 QTextDocument::setMarkdown，这里用同一入口
-    // 解析，保证 "[文字](地址)" 这类写法也能识别出锚点。
-    if (format == Qt::MarkdownText) {
-        QTextDocument doc;
-        doc.setMarkdown(label->text());
-        return documentHasAnchor(doc);
-    }
-#endif
-
-    if (!label->text().contains(QLatin1String("<a"), Qt::CaseInsensitive))
-        return false;
-
-    QTextDocument doc;
-    doc.setHtml(label->text());
-    return documentHasAnchor(doc);
-}
-
-} // namespace
-
-// 构造时即以 owner 为 QObject 父对象：install() 与成员写法共用同一套持有语义，
-// install() 也能通过 findChild 识别已存在的实例，避免重复挂接窗口过程。
+// 两种接入方式都由 owner 持有，install() 可据此复用已有实例。
 FramelessWindow::FramelessWindow(QWidget *owner) :
     QObject(owner),
     m_owner(owner),
+    m_titleBarState(QSharedPointer<TitleBarState>::create()),
     m_borderWidth(4),
     m_resizable(true),
     m_aeroEnabled(true),
@@ -262,27 +27,23 @@ FramelessWindow::FramelessWindow(QWidget *owner) :
     m_windowFlagWarned(false),
     m_frames()
 {
-    // nativeEvent 的命中测试直接解引用 owner，nullptr 会在运行期崩溃，提前断言。
+    static_assert(sizeof(m_titleBarState) == sizeof(QPointer<QWidget>)
+                  && alignof(QSharedPointer<TitleBarState>) == alignof(QPointer<QWidget>),
+                  "Title bar state must preserve the previous member layout");
     Q_ASSERT(owner);
     if (!owner)
         return;
 
-    // 自动接管窗口事件；原生消息由窗口过程钩子处理。
     owner->installEventFilter(this);
 }
 
+// 析构期间不再发出悬停信号，宿主可能已经释放了界面。
 FramelessWindow::~FramelessWindow()
 {
-    // 析构期间不得再向外部发信号：宿主通常先 delete ui、再析构成员 helper，
-    // 此时挂在宿主对象上的槽仍处于连接状态，收到悬停变化会访问已释放的控件。
-    // 但已接线的 TitleBar 可能比 helper 活得久（手动销毁 helper），信号断开后
-    // 收不到复位通知，悬停高亮会残留；因此先直接复位其镜像状态，再断开连接。
-    if (TitleBar *bar = qobject_cast<TitleBar *>(m_wiredTitleBar.data()))
+    const QSignalBlocker blocker(this);
+    if (TitleBar *bar = qobject_cast<TitleBar *>(m_titleBar.data()))
         bar->setMaximizeButtonHovered(false);
-    disconnect();
-    // 按钮控件可能比 helper 活得久：先撤销按压/捕获与悬停态，避免残留按下或高亮。
     cancelMaximizeButtonPress();
-    updateMaximizeButtonHover(false);
 
 #ifdef Q_OS_WIN
     uninstallNativeHook();
@@ -291,32 +52,17 @@ FramelessWindow::~FramelessWindow()
         m_owner->removeEventFilter(this);
 }
 
-bool FramelessWindow::isSupported()
-{
-#ifdef Q_OS_WIN
-    // Win7 关闭 DWM 合成时没有阴影与贴靠语义，提前返回不支持。
-    BOOL composition = FALSE;
-    return SUCCEEDED(DwmIsCompositionEnabled(&composition)) && composition;
-#else
-    return false;
-#endif
-}
-
+// 窗口显示后再改标志可能重建句柄，只能复用已正确接入的实例。
 FramelessWindow *FramelessWindow::install(QWidget *window)
 {
     if (!window)
         return nullptr;
 
-    // 已接入（install 或成员写法）时复用同一实例，避免重复挂接窗口过程。
     FramelessWindow *existing =
             window->findChild<FramelessWindow *>(QString(), Qt::FindDirectChildrenOnly);
 
-    // 可见窗口改标志会销毁并重建原生窗口，钩子与最大化状态都会丢，窗口还会被隐藏。
-    // 已正确接入的可见窗口直接复用；未接入或缺少无边框标志的一律 fail-closed。
     if (window->isVisible()) {
         if (existing) {
-            // 可见窗口不能安全补齐标志（会重建原生窗口），实例又未接入成功：
-            // 按 fail-closed 返回 nullptr，避免调用方误以为无边框已生效。
             if (!window->windowFlags().testFlag(Qt::FramelessWindowHint)) {
                 qWarning("winframeless::FramelessWindow::install: 窗口已有实例但缺少"
                          "无边框标志，请在 show() 前设置 Qt::FramelessWindowHint。");
@@ -329,10 +75,9 @@ FramelessWindow *FramelessWindow::install(QWidget *window)
         return nullptr;
     }
 
-    // 成员写法可能已手动设置过标志；这里补齐，使两种接入方式混用时行为一致。
     const Qt::WindowFlags flags = window->windowFlags();
     Qt::WindowFlags updated = flags | Qt::FramelessWindowHint | Qt::WindowSystemMenuHint;
-    // QWidget 默认是子部件，Qt::Window 才能让它成为独立顶层窗口。
+    // 带父控件的普通 QWidget 需要先提升为顶层窗口。
     if (!window->isWindow())
         updated |= Qt::Window;
 
@@ -342,56 +87,30 @@ FramelessWindow *FramelessWindow::install(QWidget *window)
     if (existing)
         return existing;
 
-    // 构造函数已把实例挂到 window 名下，随窗口一起销毁。
     return new FramelessWindow(window);
 }
 
+// 普通标题栏保留显式按钮，内置标题栏自动注册自己的按钮。
 void FramelessWindow::attach(QWidget *titleBar)
 {
     setTitleBar(titleBar);
-    // TitleBar 自带最大化按钮；普通标题栏保留用户此前 setMaximizeButton() 的设置。
     if (TitleBar *bar = qobject_cast<TitleBar *>(titleBar))
-        setMaximizeButton(bar->maximizeButton());
+        bindMaximizeButton(bar->maximizeButton(), true);
     apply();
 }
 
+// 两参形式允许显式传入 nullptr 清除按钮。
 void FramelessWindow::attach(QWidget *titleBar, QWidget *maximizeButton)
 {
-    // 显式两参形式：maximizeButton 为 nullptr 即清除已设置的按钮。
     setTitleBar(titleBar);
     setMaximizeButton(maximizeButton);
     apply();
 }
 
-void FramelessWindow::wireTitleBar(QWidget *titleBar)
-{
-    if (m_wiredTitleBar.data() == titleBar)
-        return;
-
-    // 换标题栏时先复位旧 TitleBar 的悬停视觉，再断开接线：旧控件若仍存在，
-    // 断开后收不到后续复位通知，高亮会一直残留。
-    if (TitleBar *oldBar = qobject_cast<TitleBar *>(m_wiredTitleBar.data())) {
-        oldBar->setMaximizeButtonHovered(false);
-        disconnect(this, nullptr, oldBar, nullptr);
-        disconnect(oldBar, nullptr, this, nullptr);
-    }
-    m_wiredTitleBar = titleBar;
-
-    TitleBar *bar = qobject_cast<TitleBar *>(titleBar);
-    if (!bar)
-        return;
-
-    connect(this, &FramelessWindow::maximizeButtonHoverChanged, bar,
-            [bar](bool hovered) { bar->setMaximizeButtonHovered(hovered); });
-    connect(bar, &TitleBar::maximizeRequested, this,
-            [this]() { toggleMaximized(); });
-
-    syncTitleBarMaximizeState();
-}
-
+// 仅内置标题栏由库同步最大化按钮的可用状态。
 void FramelessWindow::syncTitleBarMaximizeState()
 {
-    if (TitleBar *bar = qobject_cast<TitleBar *>(m_wiredTitleBar.data()))
+    if (TitleBar *bar = qobject_cast<TitleBar *>(m_titleBar.data()))
         bar->setMaximizeEnabled(canMaximize());
 }
 
@@ -400,11 +119,12 @@ void FramelessWindow::setAutoDetectDragWidgets(bool enabled)
     m_autoDetectDragWidgets = enabled;
 }
 
+// 禁用缩放会一并取消最大化能力。
 void FramelessWindow::setResizable(bool resizable)
 {
     m_resizable = resizable;
     if (!canMaximize()) {
-        updateMaximizeButtonHover(false);
+        cancelMaximizeButtonPress();
         restoreIfCannotMaximize();
     }
     syncMaximizeButtonHint();
@@ -417,23 +137,40 @@ void FramelessWindow::setResizeBorderWidth(int width)
     m_borderWidth = qMax(1, width);
 }
 
+// 更换时只撤销本库创建的连接，保留接入方的信号绑定。
 void FramelessWindow::setTitleBar(QWidget *titleBar)
 {
     if (m_titleBar.data() == titleBar)
         return;
 
-    // 标题栏必须位于宿主窗口内，否则 mapFromGlobal/childAt 永远命中不到。
     if (titleBar && m_owner && titleBar != m_owner
             && titleBar->window() != m_owner.data()) {
         qWarning("FramelessWindow::setTitleBar: 标题栏必须是宿主窗口内的控件，"
                  "否则命中测试不会生效。");
     }
 
+    TitleBarState &state = *m_titleBarState;
+    disconnect(state.hoverConnection);
+    disconnect(state.maximizeConnection);
+    if (TitleBar *oldBar = qobject_cast<TitleBar *>(m_titleBar.data()))
+        oldBar->setMaximizeButtonHovered(false);
+    if (state.automaticButton)
+        bindMaximizeButton(nullptr, false);
+
     m_titleBar = titleBar;
-    // 换标题栏后旧白名单失效：残留项可能把新标题栏上的交互控件判为可拖动区域。
     m_dragWidgets.clear();
 
-    wireTitleBar(titleBar);
+    if (TitleBar *bar = qobject_cast<TitleBar *>(titleBar)) {
+        state.hoverConnection = connect(this, &FramelessWindow::maximizeButtonHoverChanged,
+                                        bar, [this](bool hovered) {
+            // 标题栏析构期间子按钮仍可能发出 destroyed。
+            if (TitleBar *current = qobject_cast<TitleBar *>(m_titleBar.data()))
+                current->setMaximizeButtonHovered(hovered);
+        });
+        state.maximizeConnection = connect(bar, &TitleBar::maximizeRequested,
+                                           this, &FramelessWindow::toggleMaximized);
+        syncTitleBarMaximizeState();
+    }
 }
 
 QWidget *FramelessWindow::titleBar() const
@@ -441,6 +178,7 @@ QWidget *FramelessWindow::titleBar() const
     return m_titleBar.data();
 }
 
+// 显式拖动区域可以包含子控件，重复登记同一控件无效。
 void FramelessWindow::addDragWidget(QWidget *widget)
 {
     if (!widget)
@@ -458,8 +196,17 @@ void FramelessWindow::addDragWidget(QWidget *widget)
     m_dragWidgets.append(QPointer<QWidget>(widget));
 }
 
+// 显式绑定可独立于标题栏存在。
 void FramelessWindow::setMaximizeButton(QWidget *button)
 {
+    bindMaximizeButton(button, false);
+}
+
+// 即使指针没变，显式指定原来的自动按钮也会改变其解绑规则。
+void FramelessWindow::bindMaximizeButton(QWidget *button, bool automatic)
+{
+    TitleBarState &state = *m_titleBarState;
+    state.automaticButton = automatic && button;
     if (m_maximizeButton.data() == button)
         return;
 
@@ -468,10 +215,17 @@ void FramelessWindow::setMaximizeButton(QWidget *button)
                  "HTMAXBUTTON 命中不会生效。");
     }
 
-    // 换按钮时清掉旧按钮上的按下/悬停态，避免残留高亮，也避免捕获留在旧按钮上。
+    disconnect(state.buttonDestroyedConnection);
     cancelMaximizeButtonPress();
-    updateMaximizeButtonHover(false);
     m_maximizeButton = button;
+    if (button) {
+        // QPointer 只会清空指针，不能代替捕获和悬停状态的清理。
+        state.buttonDestroyedConnection = connect(button, &QObject::destroyed, this, [this]() {
+            m_maximizeButton.clear();
+            m_titleBarState->automaticButton = false;
+            cancelMaximizeButtonPress();
+        });
+    }
 }
 
 QWidget *FramelessWindow::maximizeButton() const
@@ -479,11 +233,12 @@ QWidget *FramelessWindow::maximizeButton() const
     return m_maximizeButton.data();
 }
 
+// 关闭 Aero 后同步取消系统和标题栏的最大化能力。
 void FramelessWindow::setAeroEnabled(bool enabled)
 {
     m_aeroEnabled = enabled;
     if (!canMaximize()) {
-        updateMaximizeButtonHover(false);
+        cancelMaximizeButtonPress();
         restoreIfCannotMaximize();
     }
     syncMaximizeButtonHint();
@@ -496,71 +251,12 @@ void FramelessWindow::apply()
     applyNativeStyle();
 }
 
-void FramelessWindow::setContentsMargins(const QMargins &margins)
-{
-    // 显式设定即视为新的基线：后续最大化补偿在此之上叠加。
-    m_margins = margins;
-    m_marginsCaptured = true;
-    if (m_owner)
-        m_owner->setContentsMargins(m_margins + m_frames);
-}
-
-void FramelessWindow::setContentsMargins(int left, int top, int right, int bottom)
-{
-    setContentsMargins(QMargins(left, top, right, bottom));
-}
-
-QMargins FramelessWindow::contentsMargins() const
-{
-    if (!m_owner)
-        return m_margins;
-    return m_owner->contentsMargins() - m_frames;
-}
-
-QRect FramelessWindow::contentsRect() const
-{
-    if (!m_owner)
-        return QRect();
-
-    QRect rect = m_owner->contentsRect();
-    rect.adjust(-m_frames.left(), -m_frames.top(),
-                m_frames.right(), m_frames.bottom());
-    return rect;
-}
-
-void FramelessWindow::getContentsMargins(int *left, int *top, int *right, int *bottom) const
-{
-    const QMargins margins = contentsMargins();
-    if (left)
-        *left = margins.left();
-    if (top)
-        *top = margins.top();
-    if (right)
-        *right = margins.right();
-    if (bottom)
-        *bottom = margins.bottom();
-}
-
-void FramelessWindow::ensureBaseMargins()
-{
-    // 基线必须在 setupUi 之后采集：helper 在宿主的初始化列表中构造，若在构造函数
-    // 里快照，设计器给根布局设置的非零边距会在首次最大化时被 (0,0,0,0) 覆盖，
-    // 且还原后不再恢复。故推迟到首次真正应用原生样式（Show/WinIdChange）时采集。
-    if (m_marginsCaptured || !m_owner)
-        return;
-
-    m_margins = m_owner->contentsMargins();
-    m_marginsCaptured = true;
-}
-
+// 仅在显示前同步 Qt 标志，已显示窗口由原生样式接管。
 void FramelessWindow::syncMaximizeButtonHint()
 {
     if (!m_owner)
         return;
 
-    // setWindowFlags 对可见窗口会销毁并重建原生窗口（闪烁、丢失最大化等原生状态），
-    // 故只在窗口显示前同步 Qt 标志；显示后由 applyNativeStyle() 独占维护
-    // WS_MAXIMIZEBOX，效果一致且不触发重建。
     if (m_owner->isVisible())
         return;
 
@@ -579,286 +275,60 @@ void FramelessWindow::syncMaximizeButtonHint()
     m_owner->setWindowFlags(updatedFlags);
 }
 
-void FramelessWindow::restoreIfCannotMaximize()
-{
-    // 最大化入口（最大化按钮、双击标题栏、Win+Up）都建立在"可缩放 + Aero"之上，
-    // 两者被关闭后 toggleMaximized() 会直接返回。若窗口此时仍停在最大化状态，
-    // 最大化按钮就成了死键，只能靠拖动标题栏脱身，故先还原再摘除样式位。
-    // 全屏不在此列：全屏有自己的退出方式，不能在这里被 SC_RESTORE 还原。
-    if (!m_owner || m_owner->isFullScreen() || !m_owner->isMaximized())
-        return;
-
-#ifdef Q_OS_WIN
-    // 与 toggleMaximized() 同源：走系统语义。此刻 WS_MAXIMIZEBOX 尚未摘除。
-    if (HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId())) {
-        SendMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
-        return;
-    }
-#endif
-
-    m_owner->showNormal();
-}
-
-void FramelessWindow::applyNativeStyle()
-{
-#ifdef Q_OS_WIN
-    if (!m_owner)
-        return;
-
-    // 不在 setter 中强制创建原生窗口：对带父窗口的对话框提前 winId() 会让 Qt6
-    // 把父窗口的兄弟部件原生化（enforceNativeChildren），模态关闭后残留并截获鼠标。
-    // 窗口首次创建时由 WinIdChange/Show 事件统一应用样式。
-    // 必须检查 internalWinId 而非 windowHandle：原生句柄销毁后 QWindow 可能仍然存在，
-    // 此时调用 winId() 会重建句柄并再次触发兄弟部件原生化。
-    if (!m_owner->internalWinId())
-        return;
-
-    // 全屏由 Qt 5 用临时样式 + 整屏几何模拟：Qt 进出全屏时会自行改写并恢复
-    // 窗口样式，期间从本库改动样式位会被其在退出时覆盖，也会干扰它的状态
-    // 同步。因此全屏期间不触碰原生样式与 DWM 边框，只记下待补应用的开关；
-    // 退出全屏后由 handleWindowStateChange() 调用本函数补应用。
-    if (m_owner->isFullScreen()) {
-        m_fullscreenStyleSkipped = true;
-        return;
-    }
-    m_fullscreenStyleSkipped = false;
-
-    HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
-    if (!hwnd)
-        return;
-
-    // 必须在改样式前挂接窗口过程，确保随后的 SWP_FRAMECHANGED 触发的
-    // WM_NCCALCSIZE 能被拦截。
-    installNativeHook();
-
-    const LONG_PTR oldStyle = GetWindowLongPtr(hwnd, GWL_STYLE);
-    LONG_PTR newStyle = oldStyle;
-
-    if (m_resizable)
-        newStyle |= WS_THICKFRAME;
-    else
-        newStyle &= ~static_cast<LONG_PTR>(WS_THICKFRAME);
-
-    if (m_resizable && m_aeroEnabled)
-        newStyle |= WS_MAXIMIZEBOX;
-    else
-        newStyle &= ~static_cast<LONG_PTR>(WS_MAXIMIZEBOX);
-
-    if (m_aeroEnabled)
-        newStyle |= WS_CAPTION;
-    else
-        newStyle &= ~static_cast<LONG_PTR>(WS_CAPTION);
-
-    if (newStyle != oldStyle) {
-        SetWindowLongPtr(hwnd, GWL_STYLE, newStyle);
-        // 修改窗口样式后必须通知系统重新计算非客户区，否则运行时切换可能不生效。
-        SetWindowPos(hwnd, 0, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                     SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    }
-
-    const MARGINS shadow = m_aeroEnabled ? MARGINS{1, 1, 1, 1}
-                                         : MARGINS{0, 0, 0, 0};
-    DwmExtendFrameIntoClientArea(hwnd, &shadow);
-
-    // 关闭系统圆角，避免客户区直通窗口矩形时四角内容被裁（Win10 上调用失败，忽略）。
-    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
-                          &kDwmcpDoNotRound,
-                          static_cast<DWORD>(sizeof(kDwmcpDoNotRound)));
-
-    // 样式位变更可能改变边框厚度：先作废已登记的补偿，再按原生状态重算。
-    m_maximizedMarginsApplied = false;
-    syncMargins();
-#else
-    Q_UNUSED(m_owner)
-#endif
-}
-
-void FramelessWindow::syncMargins(unsigned int dpi)
-{
-#ifdef Q_OS_WIN
-    if (!m_owner)
-        return;
-
-    // 系统最大化 WS_THICKFRAME 窗口时会把缩放边框（四周各约 8px）推到工作区外，
-    // 而 NCCALCSIZE 让客户区等于整个窗口，内容随之越界被裁。
-    // 因此：最大化时只补边框（排除 WS_CAPTION，否则标题栏高度也被计入，
-    // 顶部会垫出空白条）；普通/全屏状态撤销补偿。
-    // 是否补偿只看原生 zoom 与 Qt 全屏状态：SC_RESTORE 之后 Qt 的
-    // WindowStateChange 尚未派发，isMaximized() 会短暂滞后，若据此判断会滞后一拍。
-    ensureBaseMargins();
-
-    // 宿主可能绕过本类直接改边距（运行时调布局很常见）：把当前值当作新的基线，
-    // 否则最大化/还原时会用旧基线覆盖它，表现为"边距设置莫名其妙失效"。
-    {
-        const QMargins current = m_owner->contentsMargins();
-        if (current != m_margins + m_frames) {
-            const QMargins adopted = current - m_frames;
-            m_margins = QMargins(qMax(0, adopted.left()), qMax(0, adopted.top()),
-                                 qMax(0, adopted.right()), qMax(0, adopted.bottom()));
-        }
-    }
-
-    // 用 internalWinId：这里不需要（也不应该）为尚未创建的窗口强建原生句柄。
-    HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
-    if (hwnd && IsZoomed(hwnd) && !m_owner->isFullScreen()) {
-        QMargins frames;
-        if (!maximizedFrameMargins(hwnd, dpi, m_owner->devicePixelRatioF(),
-                                   &frames)) {
-            return;
-        }
-
-        if (!m_maximizedMarginsApplied || m_frames != frames) {
-            m_frames = frames;
-            m_maximizedMarginsApplied = true;
-            m_owner->setContentsMargins(m_margins + m_frames);
-        }
-    } else {
-        if (m_maximizedMarginsApplied || m_frames != QMargins()) {
-            m_frames = QMargins();
-            m_maximizedMarginsApplied = false;
-            m_owner->setContentsMargins(m_margins);
-        }
-    }
-#else
-    Q_UNUSED(dpi)
-#endif
-}
-
-bool FramelessWindow::isListedDragWidget(QWidget *widget) const
-{
-    for (const QPointer<QWidget> &item : m_dragWidgets) {
-        if (item.data() == widget)
-            return true;
-    }
-    return false;
-}
-
-bool FramelessWindow::isDragWidget(QWidget *widget) const
-{
-    if (!widget)
-        return false;
-
-    // 显式白名单优先：登记过的控件即使嵌套在交互控件里也参与拖动。
-    for (QWidget *current = widget; current; current = current->parentWidget()) {
-        if (isListedDragWidget(current))
-            return true;
-    }
-
-    if (!m_autoDetectDragWidgets)
-        return false;
-
-    // 先排除标题栏内部的交互控件：QLabel 若被放进按钮里，或反过来包裹输入框，
-    // 点击都应交给交互控件，而不是变成拖动窗口。扫描止于标题栏容器——宿主窗口
-    // 与标题栏容器自身的焦点策略与标题栏的拖动语义无关。
-    for (QWidget *current = widget; current && current != m_titleBar.data();
-         current = current->parentWidget()) {
-        if (isInteractiveWidget(current))
-            return false;
-    }
-
-    // 自动模式只接管纯展示控件（QLabel），避免标题栏上的自定义交互控件被误判。
-    // 允许鼠标选择文本的标签需要接收鼠标事件；含可点击链接的标签同理——
-    // 一旦返回 HTCAPTION，文字就选不中、链接也点不动。
-    for (QWidget *current = widget; current; current = current->parentWidget()) {
-        if (QLabel *label = qobject_cast<QLabel *>(current)) {
-            const Qt::TextInteractionFlags flags = label->textInteractionFlags();
-            if (flags.testFlag(Qt::TextSelectableByMouse))
-                return false;
-            if (flags.testFlag(Qt::LinksAccessibleByMouse)
-                    && labelHasClickableLink(label)) {
-                return false;
-            }
-            return true;
-        }
-    }
-    return false;
-}
-
+// 与原生 WS_MAXIMIZEBOX 的开关条件保持一致。
 bool FramelessWindow::canMaximize() const
 {
-    // 与 applyNativeStyle() 的 WS_MAXIMIZEBOX 语义保持一致。
     return m_resizable && m_aeroEnabled;
 }
 
-bool FramelessWindow::isMaximizeButtonPoint(const QPoint &windowPos) const
-{
-    QWidget *owner = m_owner.data();
-    QWidget *button = m_maximizeButton.data();
-    // 按钮不在宿主窗口内时无法用窗口坐标定位（setMaximizeButton 已警告），按未命中处理。
-    if (!owner || !button || !button->isVisible() || !button->isEnabled()
-            || button->window() != owner) {
-        return false;
-    }
-
-    return button->rect().contains(button->mapFrom(owner, windowPos));
-}
-
+// 系统接管非客户区后，只有悬停状态改变时才通知自绘控件。
 void FramelessWindow::updateMaximizeButtonHover(bool inside)
 {
-    // 按钮可能已被销毁（QPointer 为空）：此时仍需把状态复位，否则会永久停在
-    // 悬停态，且之后换新按钮时首个进入信号会被状态比较吞掉。
     if (!m_maximizeButton)
         inside = false;
 
-    // 只记录指针是否在按钮内：它是"按下后松手算不算点击"的判据。
-    // 该区域返回 HTMAXBUTTON 后鼠标消息归系统所有，Qt 侧收不到 Enter/Leave，
-    // 因此不发送悬停事件、也不做视觉合成；需要悬停反馈的接入方应监听
-    // maximizeButtonHoverChanged 并自绘该按钮。
     if (m_maximizeHovered == inside)
         return;
     m_maximizeHovered = inside;
     emit maximizeButtonHoverChanged(inside);
 }
 
+// 触摸输入可能没有前置移动消息，按下时也要建立悬停状态。
 void FramelessWindow::pressMaximizeButton()
 {
     m_maximizePressed = true;
-    // 调用方已确认指针落在按钮内；即便没有前置 WM_NCMOUSEMOVE 也要建立悬停态，
-    // 它是"松手是否算一次点击"的唯一判据。
-    updateMaximizeButtonHover(true);
     if (QAbstractButton *button = qobject_cast<QAbstractButton *>(m_maximizeButton.data()))
         button->setDown(true);
+    updateMaximizeButtonHover(true);
 }
 
+// 按钮位置和遮挡可能已变化，以松手时的坐标重新判断。
 void FramelessWindow::finishMaximizeButtonPress(const QPoint &windowPos)
 {
-    m_maximizePressed = false;
-
-    // 以本次消息自带的坐标判定松手位置：中间没有移动消息时也不会沿用旧悬停态。
+    // 悬停回调可能销毁 helper 或换键，保留按压标志让取消路径能释放捕获。
+    QPointer<FramelessWindow> guard(this);
     updateMaximizeButtonHover(isMaximizeButtonPoint(windowPos));
-    releaseMaximizeButton();
-
-#ifdef Q_OS_WIN
-    // 捕获是自己加的，必须自己还；否则后续鼠标输入会一直被本窗口截获。
-    if (m_owner) {
-        HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
-        if (hwnd && GetCapture() == hwnd)
-            ReleaseCapture();
-    }
-#endif
-}
-
-void FramelessWindow::cancelMaximizeButtonPress()
-{
-    if (!m_maximizePressed)
+    if (!guard || !m_maximizePressed)
         return;
 
-    // 捕获被抢走（Alt+Tab、弹出其它窗口）按取消处理：不算点击，也不留下按下态。
     m_maximizePressed = false;
-    if (QAbstractButton *button = qobject_cast<QAbstractButton *>(m_maximizeButton.data()))
-        button->setDown(false);
-    updateMaximizeButtonHover(false);
-
-#ifdef Q_OS_WIN
-    if (m_owner) {
-        HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
-        if (hwnd && GetCapture() == hwnd)
-            ReleaseCapture();
-    }
-#endif
+    releaseMaximizeButton();
+    releaseMouseCapture();
 }
 
+// 换键或销毁时也可能只有悬停，没有按压。
+void FramelessWindow::cancelMaximizeButtonPress()
+{
+    if (m_maximizePressed) {
+        m_maximizePressed = false;
+        if (QAbstractButton *button = qobject_cast<QAbstractButton *>(m_maximizeButton.data()))
+            button->setDown(false);
+        releaseMouseCapture();
+    }
+    updateMaximizeButtonHover(false);
+}
+
+// 等原生消息处理结束再触发点击，避免干扰 Qt 的窗口状态同步。
 void FramelessWindow::releaseMaximizeButton()
 {
     QWidget *target = m_maximizeButton.data();
@@ -868,16 +338,13 @@ void FramelessWindow::releaseMaximizeButton()
     if (QAbstractButton *button = qobject_cast<QAbstractButton *>(target))
         button->setDown(false);
 
-    // 只有松手时指针仍在按钮内才算点击，与普通按钮语义一致。
     if (!m_maximizeHovered)
         return;
 
-    // 延后一拍执行：在原生消息处理过程中切换窗口状态会与 Qt 的几何/状态同步
-    // 竞争，等本次消息处理结束后再触发，行为更稳定。
     if (qobject_cast<QAbstractButton *>(target)) {
         QMetaObject::invokeMethod(target, "click", Qt::QueuedConnection);
     } else {
-        // 定时器以按钮为上下文，helper 可能先于按钮销毁：捕获 QPointer 防止悬垂访问。
+        // 按钮可能比 helper 存活更久。
         QPointer<FramelessWindow> self(this);
         QTimer::singleShot(0, target, [self]() {
             if (self)
@@ -886,268 +353,27 @@ void FramelessWindow::releaseMaximizeButton()
     }
 }
 
-void FramelessWindow::toggleMaximized()
-{
-    if (!m_owner || !canMaximize())
-        return;
-
-#ifdef Q_OS_WIN
-    // 直接用系统命令切换（等价于点击系统标题栏按钮、双击标题栏）：Qt 对无边框
-    // 窗口的 showMaximized() 只把几何设为工作区而不置 WS_MAXIMIZE，会丢失
-    // Win+Down 还原与贴靠判定；ShowWindow 则只改窗口尺寸，Qt 侧状态不跟随，
-    // 最大化/还原字形不会更新。SC_MAXIMIZE / SC_RESTORE 两条路径都正确。
-    HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
-    if (hwnd) {
-        const bool zoomed = IsZoomed(hwnd) != FALSE;
-        SendMessageW(hwnd, WM_SYSCOMMAND, zoomed ? SC_RESTORE : SC_MAXIMIZE, 0);
-        return;
-    }
-#endif
-
-    if (m_owner->isMaximized())
-        m_owner->showNormal();
-    else
-        m_owner->showMaximized();
-}
-
-bool FramelessWindow::nativeEvent(const QByteArray &eventType, void *message,
-                                  NativeEventResult *result)
-{
-#ifdef Q_OS_WIN
-    if (eventType != QByteArrayLiteral("windows_generic_MSG") &&
-            eventType != QByteArrayLiteral("windows_dispatcher_MSG"))
-        return false;
-    if (!message || !result)
-        return false;
-
-    MSG *msg = windowsMessage(message);
-    if (!msg)
-        return false;
-
-    return handleWindowsMessage(msg, result);
-#else
-    Q_UNUSED(eventType)
-    Q_UNUSED(message)
-    Q_UNUSED(result)
-    return false;
-#endif
-}
-
-#ifdef Q_OS_WIN
-bool FramelessWindow::hitTestNonClientArea(const QPoint &localPos,
-                                           NativeEventResult *result) const
-{
-    if (m_resizable && !m_owner->isMaximized() && !m_owner->isFullScreen()) {
-        const bool resizeWidth = m_owner->minimumWidth() != m_owner->maximumWidth();
-        const bool resizeHeight = m_owner->minimumHeight() != m_owner->maximumHeight();
-        const NativeEventResult hit = frameResizeHitCode(
-                    m_owner->rect(), m_borderWidth, resizeWidth, resizeHeight,
-                    localPos);
-        if (hit) {
-            *result = hit;
-            return true;
-        }
-    }
-
-    // 最大化按钮优先于标题栏判定：命中时交给系统，Win11 悬停即弹出贴靠布局。
-    // 关闭可缩放或 Aero 后窗口不具备最大化语义，按普通客户区处理。
-    if (canMaximize() && isMaximizeButtonPoint(localPos)) {
-        *result = HTMAXBUTTON;
-        return true;
-    }
-
-    QWidget *titleBar = m_titleBar.data();
-    // 隐藏的标题栏不参与命中：其 geometry 仍在原位，不能吞掉内容区的点击。
-    // 不在宿主窗口内的标题栏无法用窗口坐标定位（setTitleBar 已警告），按未命中处理。
-    if (!titleBar || !titleBar->isVisible() || titleBar->window() != m_owner.data())
-        return false;
-
-    const QPoint titleBarPos = titleBar->mapFrom(m_owner.data(), localPos);
-    if (!titleBar->rect().contains(titleBarPos))
-        return false;
-
-    QWidget *child = titleBar->childAt(titleBarPos);
-    if (!child || isDragWidget(child)) {
-        *result = HTCAPTION;
-        return true;
-    }
-    return false;
-}
-
-bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *result)
-{
-    if (!m_owner)
-        return false;
-
-    MSG *msg = reinterpret_cast<MSG *>(message);
-
-    switch (msg->message) {
-    case WM_NCCALCSIZE:
-        // 返回 0 且不改写矩形即"客户区等于窗口矩形"，这正是无边框方案要的效果：
-        // wParam 为 TRUE 时 lParam 是 NCCALCSIZE_PARAMS（rgrc[0] 进入时即窗口矩形），
-        // 为 FALSE 时是 RECT（进入时同样是窗口矩形，退出时按客户区解释）。两种情形
-        // 都不能交回默认处理——DefWindowProc 会按边框把矩形内缩约 8px。
-        *result = 0;
-        return true;
-
-    case WM_WINDOWPOSCHANGING: {
-        // Qt 5 用样式 + 整屏几何模拟全屏，原生尺寸按 round(逻辑屏幕 × DPR) 计算：
-        // 分数缩放下可能比物理屏幕多出 1 像素（如 683×1.5=1024.5 → 1025）。Qt 的
-        // isFullScreen_sys() 随即判定窗口不在全屏，下一次 WM_SIZE 就把它降为普通
-        // 状态（150% 显示器从最大化进入全屏时必现）。全屏期间把尺寸钳到显示器
-        // 物理矩形，保证原生几何与屏幕严格一致。
-        if (!m_owner->isFullScreen())
-            return false;
-
-        WINDOWPOS *pos = reinterpret_cast<WINDOWPOS *>(msg->lParam);
-        if (!pos || (pos->flags & SWP_NOSIZE))
-            return false;
-
-        MONITORINFO monitorInfo = {};
-        monitorInfo.cbSize = sizeof(monitorInfo);
-        const HMONITOR monitor = MonitorFromWindow(msg->hwnd,
-                                                   MONITOR_DEFAULTTONEAREST);
-        if (!GetMonitorInfoW(monitor, &monitorInfo))
-            return false;
-
-        const RECT &bounds = monitorInfo.rcMonitor;
-        pos->x = bounds.left;
-        pos->y = bounds.top;
-        pos->cx = bounds.right - bounds.left;
-        pos->cy = bounds.bottom - bounds.top;
-        return false;
-    }
-
-    case WM_NCHITTEST: {
-        // 用消息自带坐标而非 QCursor::pos()：触摸/笔输入时鼠标位置不反映
-        // 实际触点，会导致命中测试错乱；GET_X_LPARAM 对多显示器负坐标同样正确。
-        // lParam 是屏幕物理像素，统一换算为窗口客户区的逻辑像素后再做命中。
-        const QPoint localPos = qtLocalPos(msg->hwnd, m_owner, msg->lParam);
-        return hitTestNonClientArea(localPos, result);
-    }
-
-    case WM_NCMOUSEMOVE:
-        // 标题栏属于非客户区，鼠标移动不经过 Qt，悬停态需在此合成。
-        // 系统只在显式登记 TrackMouseEvent 后才投递 WM_NCMOUSELEAVE；
-        // 不登记的话指针直接移出窗口时收不到离开消息，高亮会残留。
-        if (!m_ncMouseTracked) {
-            TRACKMOUSEEVENT tracking = {};
-            tracking.cbSize = static_cast<DWORD>(sizeof(tracking));
-            tracking.dwFlags = TME_NONCLIENT | TME_LEAVE;
-            tracking.hwndTrack = msg->hwnd;
-            m_ncMouseTracked = TrackMouseEvent(&tracking) != FALSE;
-        }
-        updateMaximizeButtonHover(isMaximizeButtonPoint(
-                                      qtLocalPos(msg->hwnd, m_owner, msg->lParam)));
-        return false;
-
-    case WM_MOUSEMOVE:
-        // 按住最大化按钮期间窗口持有捕获，系统把鼠标消息按客户区投递，
-        // 需要继续跟踪指针是否回到按钮内，松手时才知道该不该算一次点击。
-        if (m_maximizePressed) {
-            updateMaximizeButtonHover(isMaximizeButtonPoint(
-                                          qtLocalPosFromClient(m_owner, msg->lParam)));
-            return false;
-        }
-        // 指针可能从非客户区按钮移入客户区，顺带清除残留的悬停态。
-        updateMaximizeButtonHover(false);
-        return false;
-
-    case WM_NCMOUSELEAVE:
-        // 登记随离开消息失效，下次进入非客户区时重新登记。
-        m_ncMouseTracked = false;
-        updateMaximizeButtonHover(false);
-        return false;
-
-    case WM_NCLBUTTONDOWN:
-        if (msg->wParam == HTMAXBUTTON &&
-                isMaximizeButtonPoint(qtLocalPos(msg->hwnd, m_owner, msg->lParam))) {
-            // 吞掉消息：否则系统还会走一遍非客户区按钮的默认处理，与 click() 重复。
-            // 但默认处理同时负责建立鼠标捕获，吞掉后必须自己补上。
-            pressMaximizeButton();
-            SetCapture(msg->hwnd);
-            return true;
-        }
-        return false;
-
-    case WM_NCLBUTTONUP:
-        // 双击序列的第二次抬起没有对应的按下（被 WM_NCLBUTTONDBLCLK 取代），
-        // 但仍落在按钮上，必须一并吞掉，否则会回到默认的非客户区按钮处理。
-        if (msg->wParam == HTMAXBUTTON || m_maximizePressed) {
-            if (m_maximizePressed)
-                finishMaximizeButtonPress(qtLocalPos(msg->hwnd, m_owner, msg->lParam));
-            return true;
-        }
-        return false;
-
-    case WM_LBUTTONUP:
-        // 捕获后抬起会按客户区消息投递，两种消息入口都要接，否则指针在窗口内
-        // 松手时会漏掉点击。
-        if (m_maximizePressed) {
-            finishMaximizeButtonPress(qtLocalPosFromClient(m_owner, msg->lParam));
-            return true;
-        }
-        return false;
-
-    case WM_CAPTURECHANGED:
-        // 捕获被系统或其它窗口抢走（Alt+Tab、弹窗抢焦点）：按取消处理，不算点击。
-        cancelMaximizeButtonPress();
-        return false;
-
-    case WM_NCLBUTTONDBLCLK:
-        // 双击由 click() 单次处理即可，屏蔽系统的二次默认行为。
-        if (msg->wParam == HTMAXBUTTON)
-            return true;
-        return false;
-
-    case WM_SIZE:
-        // 最大化/还原切换是否需要边框补偿，统一交给 syncMargins 按原生状态判定。
-        if (msg->wParam == SIZE_MAXIMIZED || msg->wParam == SIZE_RESTORED)
-            syncMargins();
-        return false;
-
-    case WM_DPICHANGED:
-        // HIWORD 为 Y 轴 DPI、LOWORD 为 X 轴 DPI；常规显示器两者相同，取其一即可。
-        if (m_owner->isMaximized() && !m_owner->isFullScreen()) {
-            syncMargins(HIWORD(msg->wParam));
-            // 本消息先于 Qt 的窗口过程处理，此刻 devicePixelRatioF() 还是旧值；
-            // 等 Qt 更新 DPR 与窗口几何后，再按新缩放重算一次边距。
-            QTimer::singleShot(0, this, [this]() {
-                if (m_owner)
-                    syncMargins();
-            });
-        }
-        return false;
-
-    default:
-        return false;
-    }
-}
-#endif
-
+// 状态变化可能移动按钮，即使鼠标没有移动也要复位高亮。
 void FramelessWindow::handleWindowStateChange()
 {
     if (!m_owner)
         return;
 
-    // 最大化/还原/最小化会改变按钮相对指针的位置，而该区域由系统接管、Qt 收不到
-    // Enter/Leave；不主动作废的话，点完最大化按钮后高亮会残留到下一次鼠标移动。
     updateMaximizeButtonHover(false);
 
     if (!m_owner->isFullScreen()) {
 #ifdef Q_OS_WIN
-        // 退出全屏：补应用全屏期间被 applyNativeStyle() 跳过的 Aero/可缩放开关，
-        // 否则 Qt 恢复的是进入全屏前保存的样式，期间切换的设置会丢失。
+        // 退出全屏后补应用被 Qt 临时样式覆盖的设置。
         if (m_fullscreenStyleSkipped)
             applyNativeStyle();
 #endif
         return;
     }
 
-    // 全屏时客户区等于整屏，不能再叠加最大化补偿，否则内容被内缩。
     syncMargins();
 }
 
+// 首次显示和句柄重建后都需要恢复原生样式。
 void FramelessWindow::handleEvent(QEvent *event)
 {
     if (!event)
@@ -1159,14 +385,12 @@ void FramelessWindow::handleEvent(QEvent *event)
         break;
     case QEvent::WinIdChange:
     case QEvent::Show:
-        // QWidget 默认是子部件：显示时仍不是顶层窗口说明漏了 Qt::Window。
         if (event->type() == QEvent::Show && !m_windowFlagWarned && m_owner
                 && !m_owner->isWindow()) {
             m_windowFlagWarned = true;
             qWarning("winframeless: owner 不是顶层窗口。QWidget 派生宿主需添加 "
                      "Qt::Window 标志，否则无边框效果不会生效。");
         }
-        // Qt 重建原生窗口后自定义样式位与 WS_MAXIMIZEBOX 会丢失，重新应用一次。
         apply();
         break;
     default:
@@ -1174,105 +398,12 @@ void FramelessWindow::handleEvent(QEvent *event)
     }
 }
 
+// 只观察宿主事件，保留 Qt 默认派发。
 bool FramelessWindow::eventFilter(QObject *watched, QEvent *event)
 {
     if (watched == m_owner.data())
         handleEvent(event);
     return QObject::eventFilter(watched, event);
 }
-
-#ifdef Q_OS_WIN
-
-struct NativeHook
-{
-    static LRESULT CALLBACK subclassProc(HWND hwnd, UINT message, WPARAM wParam,
-                                         LPARAM lParam, UINT_PTR id,
-                                         DWORD_PTR refData);
-};
-
-// 子类链由系统维护：第三方在本库之后用 SetWindowLongPtr 挂接窗口过程时，
-// 其过程只是包在子类链外层；本库回调里调用的 DefSubclassProc 只会继续沿链
-// 向下，不会反向调回第三方，因此不存在"本库→第三方→本库"的回调环。
-// RemoveWindowSubclass 也只摘除本库的登记，第三方后挂接的过程保持原样。
-LRESULT CALLBACK NativeHook::subclassProc(HWND hwnd, UINT message, WPARAM wParam,
-                                          LPARAM lParam, UINT_PTR id,
-                                          DWORD_PTR refData)
-{
-    FramelessWindow *self = reinterpret_cast<FramelessWindow *>(refData);
-    if (self) {
-        MSG msg;
-        msg.hwnd = hwnd;
-        msg.message = message;
-        msg.wParam = wParam;
-        msg.lParam = lParam;
-        msg.time = 0;
-        msg.pt.x = 0;
-        msg.pt.y = 0;
-
-        FramelessWindow::NativeEventResult result = 0;
-        if (self->handleWindowsMessage(&msg, &result))
-            return static_cast<LRESULT>(result);
-    }
-
-    if (message == WM_NCDESTROY) {
-        // 原生窗口销毁后子类链随之失效；清掉跟踪，Qt 重建句柄后可重新挂接。
-        if (self && self->m_hookHwnd == hwnd)
-            self->m_hookHwnd = nullptr;
-        RemoveWindowSubclass(hwnd, &NativeHook::subclassProc, id);
-    }
-
-    return DefSubclassProc(hwnd, message, wParam, lParam);
-}
-
-void FramelessWindow::installNativeHook()
-{
-    if (!m_owner)
-        return;
-
-    HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
-    if (!hwnd)
-        return;
-
-    // 一个窗口只允许一个 helper 接管：两个实例同时处理同一窗口的消息会重复触发。
-    void *const existing = GetPropW(hwnd, L"WinFrameless.Instance");
-    if (existing && existing != static_cast<void *>(this)) {
-        qWarning("FramelessWindow::installNativeHook: 该窗口已被另一个 "
-                 "FramelessWindow 接管，本次挂接被忽略。");
-        return;
-    }
-
-    // 同一句柄已登记过子类：登记独立于窗口过程，重复挂接只会多出无意义的外层。
-    if (m_hookHwnd == hwnd)
-        return;
-
-    // WinIdChange 后旧句柄已经销毁，直接在新句柄上重新挂接。
-    m_hookHwnd = hwnd;
-    // 旧句柄上的 TrackMouseEvent 登记已随窗口销毁失效。
-    m_ncMouseTracked = false;
-    SetPropW(hwnd, L"WinFrameless.Instance", this);
-
-    if (!SetWindowSubclass(hwnd, &NativeHook::subclassProc,
-                           kWinFramelessSubclassId,
-                           reinterpret_cast<DWORD_PTR>(this))) {
-        RemovePropW(hwnd, L"WinFrameless.Instance");
-        m_hookHwnd = nullptr;
-    }
-}
-
-void FramelessWindow::uninstallNativeHook()
-{
-    HWND hwnd = reinterpret_cast<HWND>(m_hookHwnd);
-    m_hookHwnd = nullptr;
-    if (!hwnd || !IsWindow(hwnd))
-        return;
-
-    // 只摘除本库的登记：第三方在本库之后挂接的窗口过程保持原样。
-    RemoveWindowSubclass(hwnd, &NativeHook::subclassProc,
-                         kWinFramelessSubclassId);
-    // 属性无条件移除：helper 销毁后窗口过程不能再拿到悬空指针。
-    RemovePropW(hwnd, L"WinFrameless.Instance");
-}
-
-#endif // Q_OS_WIN
 
 } // namespace winframeless

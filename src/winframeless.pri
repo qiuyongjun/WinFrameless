@@ -11,8 +11,13 @@ else: CONFIG += c++11
 
 INCLUDEPATH += $$PWD
 
-HEADERS += $$PWD/winframeless.h $$PWD/winframeless_export.h $$PWD/winframeless_titlebar.h
-SOURCES += $$PWD/winframeless.cpp $$PWD/winframeless_titlebar.cpp
+HEADERS += $$PWD/winframeless.h $$PWD/winframeless_p.h \
+           $$PWD/winframeless_export.h $$PWD/winframeless_titlebar.h
+SOURCES += $$PWD/winframeless.cpp \
+           $$PWD/winframeless_hittest.cpp \
+           $$PWD/winframeless_margins.cpp \
+           $$PWD/winframeless_native.cpp \
+           $$PWD/winframeless_titlebar.cpp
 
 win32: LIBS += -ldwmapi -luser32 -lcomctl32
 
