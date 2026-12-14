@@ -1102,7 +1102,11 @@ void runTitleBarScenario()
     check("titlebar max shown", bar->maximizeButton()->isVisible() ? 1 : 0, 1);
 
     // 更换标题栏：先复位旧 TitleBar 的悬停高亮，再把接线迁移到新标题栏。
-    SendMessage(barHwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&barWindow, barMaxPos));
+    // 最大化/还原会让窗口尺寸变化并触发标题栏重排，缓存的坐标在高缩放下
+    // 偶发偏移一像素；发送前强制布局并按当前几何现算。
+    barWindow.layout()->activate();
+    const QPoint swapPos = barMax->mapTo(&barWindow, barMax->rect().center());
+    SendMessage(barHwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&barWindow, swapPos));
     check("titlebar hover before swap", bar->isMaximizeButtonHovered() ? 1 : 0, 1);
 
     // 接入方也可能使用同一对对象作为信号源和上下文，换栏不能误断这些连接。
