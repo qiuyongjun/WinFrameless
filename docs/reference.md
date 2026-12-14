@@ -147,10 +147,15 @@ connect(ui->btnClose, &QAbstractButton::clicked, this, &QWidget::close);
 | `TitleBar` 按钮 | `setMinimizeButtonVisible` / `setMaximizeButtonVisible` / `setCloseButtonVisible` / `setMaximizeEnabled` |
 | `attach(titleBar)` | `TitleBar` 自动接线。换成普通标题栏会清除旧栏自动注册的按钮，保留手动指定的按钮 |
 | `attach(titleBar, maxButton)` | 显式注册最大化按钮；`nullptr` 清空；按钮建议放在标题栏内 |
+| `setTitleBar(titleBar)` / `titleBar()` | 更换/读取标题栏；更换会清空 `addDragWidget()` 的登记 |
+| `addDragWidget(widget)` | 把标题栏内的指定控件及其子控件加入拖动区域 |
+| `setAutoDetectDragWidgets(bool)` | 纯展示 `QLabel` 自动可拖开关，默认开启 |
 | `setResizable(bool)` | 是否允许缩放；关闭后同时失去最大化语义 |
 | `setAeroEnabled(bool)` | 系统阴影与最大化语义的总开关 |
 | `setResizeBorderWidth(int)` | 边缘命中区宽度，逻辑像素，默认 4 |
 | `toggleMaximized()` | 走系统语义切换最大化/还原 |
+| `maximizeButton()` / `isResizable()` / `isAeroEnabled()` / `resizeBorderWidth()` | 读取当前注册的按钮与选项状态 |
+| `setContentsMargins(...)` / `contentsMargins()` / `contentsRect()` / `getContentsMargins(...)` | 内容边距接口，内部自动叠加最大化补偿 |
 | `isSupported()` | 当前平台是否启用增强 |
 | `maximizeButtonHoverChanged(bool)` | 最大化按钮悬停变化（该区域归系统，需自绘） |
 | `WINFRAMELESS_VERSION` | 编译期版本号，与 `WINFRAMELESS_VERSION_CHECK(major, minor, patch)` 比较 |

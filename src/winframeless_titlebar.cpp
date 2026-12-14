@@ -203,6 +203,16 @@ TitleBar::TitleBar(QWidget *parent) :
             m_maximizeHovered = false;
         }
     });
+    // 最小化/关闭键与最大化键采用同样的销毁防护：单独删除后，
+    // 可见性接口与 getter 必须安全返回，不能悬空访问。
+    connect(m_minButton, &QObject::destroyed, this, [this]() {
+        if (qobject_cast<TitleBar *>(this))
+            m_minButton = nullptr;
+    });
+    connect(m_closeButton, &QObject::destroyed, this, [this]() {
+        if (qobject_cast<TitleBar *>(this))
+            m_closeButton = nullptr;
+    });
     connect(m_closeButton, &QAbstractButton::clicked, this, [this]() {
         if (QWidget *host = window())
             host->close();
@@ -261,7 +271,8 @@ QWidget *TitleBar::closeButton() const
 
 void TitleBar::setMinimizeButtonVisible(bool visible)
 {
-    m_minButton->setVisible(visible);
+    if (m_minButton)
+        m_minButton->setVisible(visible);
 }
 
 void TitleBar::setMaximizeButtonVisible(bool visible)
@@ -272,7 +283,8 @@ void TitleBar::setMaximizeButtonVisible(bool visible)
 
 void TitleBar::setCloseButtonVisible(bool visible)
 {
-    m_closeButton->setVisible(visible);
+    if (m_closeButton)
+        m_closeButton->setVisible(visible);
 }
 
 void TitleBar::setMaximizeEnabled(bool enabled)

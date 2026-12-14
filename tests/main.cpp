@@ -332,6 +332,16 @@ void runHitTestingScenario()
     check("hover leave signal", hoverEvents, 4);
     check("hover leave state", hovered ? 1 : 0, 0);
 
+    // 代码路径隐藏窗口时系统不会投递 WM_NCMOUSELEAVE，库须自行复位悬停，
+    // 否则重新显示后高亮会残留到下一次鼠标移动。
+    SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&window, maxPos));
+    check("hover before window hide", hoverEvents, 5);
+    window.hide();
+    check("window hide clears hover", hovered ? 1 : 0, 0);
+    check("window hide emits signal", hoverEvents, 6);
+    window.show();
+    spinUntil([&window]() { return window.isVisible(); });
+
     // 第三方在本库之后挂接窗口过程：再次 apply() 不得把调用链变成
     // "本库→第三方→本库"（旧链式实现会在这里栈溢出），命中测试仍须正常。
     g_foreignWndProcCalls = 0;
@@ -519,6 +529,16 @@ void runBuiltInButtonDeletionScenario()
     helper->setResizable(false);
     helper->setResizable(true);
     check("deleted button stays unavailable", bar.isMaximizeEnabled() ? 1 : 0, 0);
+
+    // 最小化/关闭按钮与最大化按钮采用同样的销毁防护：单独删除后
+    // 可见性接口不得悬空访问，getter 返回 nullptr。
+    delete bar.minimizeButton();
+    delete bar.closeButton();
+    check("built-in min cleared", bar.minimizeButton() == nullptr ? 1 : 0, 1);
+    check("built-in close cleared", bar.closeButton() == nullptr ? 1 : 0, 1);
+    bar.setMinimizeButtonVisible(false);
+    bar.setCloseButtonVisible(false);
+    check("deleted buttons setters survive", 1, 1);
 }
 
 // 同一标签修改文本或切换解析格式后，命中结果必须同步变化。
@@ -912,6 +932,43 @@ void runDestructorScenario()
     delete tearWindow;
 }
 
+void runMinimizedRestoreScenario()
+{
+    // 最大化 → 最小化 → 关闭可缩放：最小化时系统会清掉 WS_MAXIMIZE，
+    // "还原成最大化"的记忆存在窗口放置信息里。库不得把窗口从任务栏弹出；
+    // 用户还原时系统会恢复成最大化，库必须立即撤销，不能带着已移除的
+    // WS_MAXIMIZEBOX 停在最大化状态。
+    QWidget window;
+    window.setWindowFlags(window.windowFlags() | Qt::Window | Qt::FramelessWindowHint);
+    auto *helper = winframeless::FramelessWindow::install(&window);
+    window.resize(300, 200);
+    window.show();
+    spinUntil([&window]() { return window.internalWinId() != 0; });
+    const HWND hwnd = reinterpret_cast<HWND>(window.winId());
+
+    SendMessage(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    spinUntil([hwnd]() { return IsZoomed(hwnd) != FALSE; });
+
+    window.showMinimized();
+    spinUntil([&window]() { return window.isMinimized(); });
+
+    helper->setResizable(false);
+    // 负向断言：给可能被错误投递的还原消息一个处理窗口。
+    processEventsFor(50);
+    check("resize off keeps minimized", window.isMinimized() ? 1 : 0, 1);
+
+    // 模拟任务栏还原：系统按最小化前的记忆恢复到最大化，库异步撤销。
+    ShowWindow(hwnd, SW_RESTORE);
+    const bool bouncedNormal = spinUntil([hwnd]() { return IsZoomed(hwnd) == FALSE; });
+    check("restore after disabled resize exits zoom", bouncedNormal ? 1 : 0, 1);
+    const bool unminimized = spinUntil([&window]() { return !window.isMinimized(); });
+    check("restore after disabled resize unminimizes", unminimized ? 1 : 0, 1);
+    check("disabled window drops max style",
+          (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_MAXIMIZEBOX) ? 1 : 0, 0);
+    check("minimized restore margins clear",
+          window.contentsMargins() == QMargins() ? 1 : 0, 1);
+}
+
 void runInstallContractScenario()
 {
     // 已显示窗口：install() 必须 fail-closed，不改标志、不返回实例。
@@ -1220,6 +1277,7 @@ int main(int argc, char *argv[])
     runInstallLifecycleScenario(app);
     runFullscreenScenario(app);
     runDestructorScenario();
+    runMinimizedRestoreScenario();
     runInstallContractScenario();
     runTitleBarScenario();
     runOptionsScenario();

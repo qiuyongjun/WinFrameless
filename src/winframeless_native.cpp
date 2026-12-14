@@ -80,19 +80,23 @@ bool FramelessWindow::isSupported()
 }
 
 // 禁用最大化前先还原，避免窗口停在无法通过按钮退出的状态。
+// 最小化时系统会清掉 WS_MAXIMIZE，"还原成最大化"的记忆改存在窗口放置信息里，
+// 这里不动最小化窗口（不把它从任务栏弹出）；用户还原时的纠正见 WM_SIZE 分支。
 void FramelessWindow::restoreIfCannotMaximize()
 {
-    if (!m_owner || m_owner->isFullScreen() || !m_owner->isMaximized())
+    if (!m_owner || m_owner->isFullScreen())
         return;
 
 #ifdef Q_OS_WIN
     if (HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId())) {
-        SendMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+        if (IsZoomed(hwnd))
+            SendMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
         return;
     }
 #endif
 
-    m_owner->showNormal();
+    if (m_owner->isMaximized())
+        m_owner->showNormal();
 }
 
 // 原生窗口建立后再改样式，提前调用 winId() 会连带创建兄弟控件的原生句柄。
@@ -328,6 +332,13 @@ bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *res
     case WM_SIZE:
         if (msg->wParam == SIZE_MAXIMIZED || msg->wParam == SIZE_RESTORED)
             syncMargins();
+        // 最小化期间关闭了最大化语义的窗口，用户还原时系统会按记忆恢复成
+        // 最大化：异步撤销。同步发送会让 Qt 先收到 SIZE_RESTORED 再处理
+        // 外层 SIZE_MAXIMIZED，原生与 Qt 状态反而错位。
+        if (msg->wParam == SIZE_MAXIMIZED && !canMaximize()
+                && !m_owner->isFullScreen()) {
+            PostMessageW(msg->hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
+        }
         return false;
 
     case WM_DPICHANGED:

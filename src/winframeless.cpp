@@ -383,6 +383,14 @@ void FramelessWindow::handleEvent(QEvent *event)
     case QEvent::WindowStateChange:
         handleWindowStateChange();
         break;
+    case QEvent::Hide:
+        // 代码路径隐藏窗口时系统不会补发 WM_NCMOUSELEAVE：悬停高亮与跟踪
+        // 登记都要复位，否则重新显示后会残留高亮，或收不到下一次离开消息。
+        updateMaximizeButtonHover(false);
+#ifdef Q_OS_WIN
+        m_ncMouseTracked = false;
+#endif
+        break;
     case QEvent::WinIdChange:
     case QEvent::Show:
         if (event->type() == QEvent::Show && !m_windowFlagWarned && m_owner
