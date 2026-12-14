@@ -219,7 +219,7 @@ CI 覆盖范围：MSVC 2022 + Qt 5.9.9 / 5.15 / 6.9，以及 MinGW 8.1 + Qt 5.15
 - `WM_NCHITTEST` 返回 `HTCAPTION` / `HTLEFT` 等命中码，把拖动、缩放和 `HTMAXBUTTON` 交给系统处理。命中坐标先 `ScreenToClient` 转为客户区物理像素，再按窗口 DPR 换算为逻辑像素，混合缩放多屏下仍与控件几何一致。
 - DWM 扩展 1px 边框保留系统阴影；Win11 下关闭系统圆角，避免客户区直通窗口矩形时四角被裁。
 - 非客户区悬停通过 `TrackMouseEvent(TME_NONCLIENT)` 登记 `WM_NCMOUSELEAVE`，指针直接移出窗口时也能清除最大化按钮高亮。
-- 最大化时通过 `AdjustWindowRectExForDpi` 计算物理边框厚度，再用窗口实际 DPR 折算为逻辑像素补偿内容边距，避免内容越界被裁。
+- 最大化时逐边测量窗口超出所在显示器工作区的距离，按窗口实际 DPR 换算成逻辑像素，叠加在原有内容边距上。跨屏切换 DPI 后重新测量，还原时撤销补偿。
 
 ## 相关文档
 

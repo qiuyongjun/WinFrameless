@@ -12,49 +12,22 @@ namespace winframeless {
 #ifdef Q_OS_WIN
 namespace {
 
-typedef BOOL (WINAPI *AdjustWindowRectExForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
-typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
-
-// 动态解析以兼容没有按窗口 DPI 计算边框的旧系统。
-AdjustWindowRectExForDpiFn resolveAdjustWindowRectExForDpi()
+// WM_NCCALCSIZE 让客户区铺满窗口。按实际越界量补偿，样式估算可能少算一像素。
+bool maximizedFrameMargins(HWND hwnd, qreal scale, QMargins *frames)
 {
-    static AdjustWindowRectExForDpiFn fn = reinterpret_cast<AdjustWindowRectExForDpiFn>(
-            GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi"));
-    return fn;
-}
-
-// 无法查询窗口 DPI 时用系统默认边框。
-UINT dpiOfWindow(HWND hwnd)
-{
-    if (!hwnd)
-        return 0;
-
-    static GetDpiForWindowFn fn = reinterpret_cast<GetDpiForWindowFn>(
-            GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-    return fn ? fn(hwnd) : 0;
-}
-
-// 只补偿被推出工作区的边框，不能计入系统标题栏高度。
-bool maximizedFrameMargins(HWND hwnd, unsigned int dpi, qreal scale,
-                           QMargins *frames)
-{
-    const UINT windowDpi = dpi > 0 ? dpi : dpiOfWindow(hwnd);
-
-    RECT frame = {0, 0, 0, 0};
-    const DWORD frameStyle = WS_OVERLAPPEDWINDOW & ~WS_CAPTION;
-    AdjustWindowRectExForDpiFn adjustForDpi = resolveAdjustWindowRectExForDpi();
-    const BOOL adjusted = (adjustForDpi && windowDpi > 0)
-            ? adjustForDpi(&frame, frameStyle, FALSE, 0, windowDpi)
-            : AdjustWindowRectEx(&frame, frameStyle, FALSE, 0);
-    if (!adjusted)
+    RECT window = {};
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!GetWindowRect(hwnd, &window) || !GetMonitorInfoW(monitor, &info))
         return false;
 
-    // Qt 的应用缩放可能覆盖系统缩放，换算逻辑像素须用实际 DPR。
-    *frames = QMargins(
-        qRound(qAbs(static_cast<qreal>(frame.left)) / scale),
-        qRound(qAbs(static_cast<qreal>(frame.top)) / scale),
-        qRound(qAbs(static_cast<qreal>(frame.right)) / scale),
-        qRound(qAbs(static_cast<qreal>(frame.bottom)) / scale));
+    // 两个矩形都用屏幕坐标，先相减再按窗口 DPR 换算，兼容负坐标副屏。
+    const RECT &work = info.rcWork;
+    *frames = QMargins(qRound(qMax(0L, work.left - window.left) / scale),
+                       qRound(qMax(0L, work.top - window.top) / scale),
+                       qRound(qMax(0L, window.right - work.right) / scale),
+                       qRound(qMax(0L, window.bottom - work.bottom) / scale));
     return true;
 }
 
@@ -119,7 +92,7 @@ void FramelessWindow::ensureBaseMargins()
 }
 
 // 原生还原早于 Qt 状态通知，用 IsZoomed 避免补偿滞后一拍。
-void FramelessWindow::syncMargins(unsigned int dpi)
+void FramelessWindow::syncMargins()
 {
 #ifdef Q_OS_WIN
     if (!m_owner)
@@ -140,8 +113,7 @@ void FramelessWindow::syncMargins(unsigned int dpi)
     HWND hwnd = reinterpret_cast<HWND>(m_owner->internalWinId());
     if (hwnd && IsZoomed(hwnd) && !m_owner->isFullScreen()) {
         QMargins frames;
-        if (!maximizedFrameMargins(hwnd, dpi, m_owner->devicePixelRatioF(),
-                                   &frames)) {
+        if (!maximizedFrameMargins(hwnd, m_owner->devicePixelRatioF(), &frames)) {
             return;
         }
 
@@ -157,8 +129,6 @@ void FramelessWindow::syncMargins(unsigned int dpi)
             m_owner->setContentsMargins(m_margins);
         }
     }
-#else
-    Q_UNUSED(dpi)
 #endif
 }
 

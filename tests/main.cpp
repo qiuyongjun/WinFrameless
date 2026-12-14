@@ -123,6 +123,34 @@ bool isResizeHit(long hit)
     return hit >= HTLEFT && hit <= HTBOTTOMRIGHT;
 }
 
+// 按客户区实际超出工作区的距离逐边验证，四边不一定对称。
+void checkMaximizedMargins(QWidget *window, const QMargins &base)
+{
+    const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    RECT client = {};
+    POINT origin = {};
+    if (!IsZoomed(hwnd) || !GetMonitorInfoW(monitor, &info)
+            || !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin)) {
+        check("maximized client geometry available", 0, 1);
+        return;
+    }
+
+    const RECT &work = info.rcWork;
+    const qreal dpr = window->devicePixelRatioF();
+    const QMargins extra = window->contentsMargins() - base;
+    check("maximized left compensation", extra.left(),
+          qRound(qMax(0L, work.left - origin.x) / dpr));
+    check("maximized top compensation", extra.top(),
+          qRound(qMax(0L, work.top - origin.y) / dpr));
+    check("maximized right compensation", extra.right(),
+          qRound(qMax(0L, origin.x + client.right - work.right) / dpr));
+    check("maximized bottom compensation", extra.bottom(),
+          qRound(qMax(0L, origin.y + client.bottom - work.bottom) / dpr));
+}
+
 void checkPhysicalEdges(QWidget *window)
 {
     RECT client = {0, 0, 0, 0};
@@ -374,8 +402,7 @@ void runHitTestingScenario()
     SendMessage(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
     spinUntil([&hwnd]() { return IsZoomed(hwnd) != FALSE; });
     check("maximize before resize off", IsZoomed(hwnd) ? 1 : 0, 1);
-    spinUntil([&window]() { return window.contentsMargins() != QMargins(); });
-    check("maximize applies margins", window.contentsMargins() != QMargins() ? 1 : 0, 1);
+    checkMaximizedMargins(&window, QMargins());
 
     helper.setResizable(false);
     spinUntil([&]() {
@@ -388,23 +415,19 @@ void runHitTestingScenario()
     // 先恢复可缩放：确保下面的最大化验证的是能力开启状态下的正常路径
     //（直接 SC_MAXIMIZE 并不受 WS_MAXIMIZEBOX 门控，无法代表"能否最大化"）。
     helper.setResizable(true);
-    window.setContentsMargins(6, 6, 6, 6);
+    const QMargins baseMargins(5, 6, 7, 8);
+    window.setContentsMargins(baseMargins);
     SendMessage(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
     const bool externalMarginsZoomed =
             spinUntil([&hwnd]() { return IsZoomed(hwnd) != FALSE; });
     check("external margins maximize applied", externalMarginsZoomed ? 1 : 0, 1);
 
-    // 补偿必须叠加在 (6,6,6,6) 之上：若旧基线覆盖了新值，这里会等于或小于 6。
-    const QMargins compensated = window.contentsMargins();
-    check("external margins compensated",
-          (compensated.left() > 6 && compensated.top() > 6
-           && compensated.right() > 6 && compensated.bottom() > 6) ? 1 : 0, 1);
+    checkMaximizedMargins(&window, baseMargins);
 
     SendMessage(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0);
-    spinUntil([&window]() { return window.contentsMargins() == QMargins(6, 6, 6, 6); });
+    spinUntil([&]() { return !IsZoomed(hwnd) && window.contentsMargins() == baseMargins; });
     check("external margins restore normal", IsZoomed(hwnd) ? 0 : 1, 1);
-    check("external margins adopted",
-          window.contentsMargins() == QMargins(6, 6, 6, 6) ? 1 : 0, 1);
+    check("external margins adopted", window.contentsMargins() == baseMargins ? 1 : 0, 1);
 
     // 按下后直接销毁按钮，不再投递松手或移出消息，捕获和高亮必须同步解除。
     layout->activate();
@@ -695,11 +718,7 @@ void runFullscreenScenario(QApplication &app)
     spinUntil([fullscreenWindow]() {
         return IsZoomed(reinterpret_cast<HWND>(fullscreenWindow->winId())) != FALSE;
     });
-    spinUntil([fullscreenWindow]() {
-        return fullscreenWindow->contentsMargins() != QMargins();
-    });
-    check("maximized margins before fullscreen",
-          fullscreenWindow->contentsMargins() != QMargins() ? 1 : 0, 1);
+    checkMaximizedMargins(fullscreenWindow, QMargins());
 
     // 全屏状态一旦意外丢失，后续断言会连锁失败；这里在关键节点输出现场
     //（窗口/QWindow 几何、DPI、最大化与原生 zoom 状态），只在失败时打印。
@@ -793,11 +812,7 @@ void runFullscreenScenario(QApplication &app)
     spinUntil([fullscreenWindow]() {
         return IsZoomed(reinterpret_cast<HWND>(fullscreenWindow->winId())) != FALSE;
     });
-    spinUntil([fullscreenWindow]() {
-        return fullscreenWindow->contentsMargins() != QMargins();
-    });
-    check("margins recover after fullscreen",
-          fullscreenWindow->contentsMargins() != QMargins() ? 1 : 0, 1);
+    checkMaximizedMargins(fullscreenWindow, QMargins());
 
     SendMessage(reinterpret_cast<HWND>(fullscreenWindow->winId()),
                 WM_SYSCOMMAND, SC_RESTORE, 0);

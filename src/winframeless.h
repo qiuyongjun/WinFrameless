@@ -21,8 +21,8 @@ class QWidget;
 // 避免 CMakeLists 与头文件各写一份导致漂移。
 #define WINFRAMELESS_VERSION_MAJOR 1
 #define WINFRAMELESS_VERSION_MINOR 5
-#define WINFRAMELESS_VERSION_PATCH 1
-#define WINFRAMELESS_VERSION_STR "1.5.1"
+#define WINFRAMELESS_VERSION_PATCH 2
+#define WINFRAMELESS_VERSION_STR "1.5.2"
 
 // 供接入方做编译期分支：#if WINFRAMELESS_VERSION >= WINFRAMELESS_VERSION_CHECK(1, 1, 0)
 #define WINFRAMELESS_VERSION_CHECK(major, minor, patch) \
@@ -174,10 +174,8 @@ private:
     // 惰性采集宿主的内容边距基线：构造函数早于 setupUi，此时读到的边距可能
     // 还不是设计器设置的最终值，故首次应用原生样式时再采集。
     void ensureBaseMargins();
-    // 边距维护的唯一入口：样式应用、WM_SIZE、WM_DPICHANGED、窗口状态变化
-    // 都汇合到这里。是否叠加最大化边框补偿只看原生 zoom 与 Qt 全屏状态；
-    // dpi 由 WM_DPICHANGED 传入新值，其余路径传 0 时自行查询。
-    void syncMargins(unsigned int dpi = 0);
+    // 样式、窗口大小或 DPI 变化后，仅在原生最大化且非全屏时补偿实际越界量。
+    void syncMargins();
     bool canMaximize() const;
     bool isDragWidget(QWidget *widget) const;
     bool isListedDragWidget(QWidget *widget) const;

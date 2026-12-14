@@ -332,8 +332,7 @@ bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *res
 
     case WM_DPICHANGED:
         if (m_owner->isMaximized() && !m_owner->isFullScreen()) {
-            syncMargins(HIWORD(msg->wParam));
-            // 原生消息先于 Qt 更新 DPR，下一轮事件循环再校准边距。
+            // Qt 尚未应用新屏幕的窗口矩形和 DPR，等两者同步后再测量。
             QTimer::singleShot(0, this, [this]() {
                 if (m_owner)
                     syncMargins();
