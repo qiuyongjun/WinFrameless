@@ -30,7 +30,11 @@ FramelessWindow::FramelessWindow(QWidget *owner) :
     static_assert(sizeof(m_titleBarState) == sizeof(QPointer<QWidget>)
                   && alignof(QSharedPointer<TitleBarState>) == alignof(QPointer<QWidget>),
                   "Title bar state must preserve the previous member layout");
+    // Qt 5.9 在 QT_NO_DEBUG 下把 Q_ASSERT 展开为包含常量条件的循环，
+    // MSVC /W4 会报 C4127；Release 下直接跳过断言即可。
+#ifndef QT_NO_DEBUG
     Q_ASSERT(owner);
+#endif
     if (!owner)
         return;
 

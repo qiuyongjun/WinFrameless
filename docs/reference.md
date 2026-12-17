@@ -144,12 +144,14 @@ connect(ui->btnClose, &QAbstractButton::clicked, this, &QWidget::close);
 |------|------|
 | `install(window)` | 设好窗口标志并返回由窗口持有的实例，重复调用幂等；窗口已显示时仅在已正确接入时复用实例，否则返回 `nullptr`；标记为 `Q_REQUIRED_RESULT` |
 | `TitleBar` | 现成标题栏：图标、标题、三键、悬停与最大化字形，接 `attach()` 即用 |
-| `TitleBar` 按钮 | `setMinimizeButtonVisible` / `setMaximizeButtonVisible` / `setCloseButtonVisible` / `setMaximizeEnabled` |
+| `TitleBar` 按钮 | `setMinimizeButtonVisible` / `setMaximizeButtonVisible` / `setCloseButtonVisible` / `setMaximizeEnabled` / `isMaximizeEnabled` |
+| `TitleBar` 悬停 | `setMaximizeButtonHovered` / `isMaximizeButtonHovered`：最大化键悬停镜像状态，通常由 `FramelessWindow` 驱动 |
 | `attach(titleBar)` | `TitleBar` 自动接线。换成普通标题栏会清除旧栏自动注册的按钮，保留手动指定的按钮 |
 | `attach(titleBar, maxButton)` | 显式注册最大化按钮；`nullptr` 清空；按钮建议放在标题栏内 |
+| `setMaximizeButton(button)` | 单独显式指定最大化按钮（`nullptr` 清空）；`QAbstractButton` 需自行把 `clicked` 接到 `toggleMaximized()`，非 `QAbstractButton` 点击由库直接切换 |
 | `setTitleBar(titleBar)` / `titleBar()` | 更换/读取标题栏；更换会清空 `addDragWidget()` 的登记 |
 | `addDragWidget(widget)` | 把标题栏内的指定控件及其子控件加入拖动区域 |
-| `setAutoDetectDragWidgets(bool)` | 纯展示 `QLabel` 自动可拖开关，默认开启 |
+| `setAutoDetectDragWidgets(bool)` / `autoDetectDragWidgets()` | 纯展示 `QLabel` 自动可拖开关，默认开启 |
 | `setResizable(bool)` | 是否允许缩放；关闭后同时失去最大化语义 |
 | `setAeroEnabled(bool)` | 系统阴影与最大化语义的总开关 |
 | `setResizeBorderWidth(int)` | 边缘命中区宽度，逻辑像素，默认 4 |
@@ -206,7 +208,7 @@ ctest --preset msvc
 
 qmake 用户：`cd examples/demo && qmake demo.pro && nmake`（MinGW 用 `mingw32-make`），也可以用 Qt Creator 打开 `examples/demo/demo.pro`。
 
-CI 覆盖范围：MSVC 2022 + Qt 5.9.9 / 5.15 / 6.9，以及 MinGW 8.1 + Qt 5.15.2；包含库、示例、ctest（100%/150%/200% 缩放各一轮）、qmake 演示构建，以及安装后由独立工程 `tests/consumer` 通过 `find_package` 接入的验证；配置阶段还会校验 `WINFRAMELESS_QT_VERSION` 实际解析的主版本。另有一个 Ubuntu + Qt 6 的编译作业，保证非 Windows 平台持续可编译。Qt 5.9.9 使用 MSVC 2017 预编译包搭配 runner 的 MSVC 2022 编译器（二进制兼容）验证；Qt 5.9 以下版本仍是兼容目标，遇到问题请附上编译器版本提 issue。
+CI 覆盖范围：MSVC 2022 + Qt 5.9.9 / 5.15 / 6.9，以及 MinGW 8.1 + Qt 5.15.2；包含库、示例、ctest（100%/150%/200% 缩放各一轮）、qmake 演示构建，以及安装后由独立工程 `tests/consumer` 通过 `find_package` 接入的验证；MSVC 矩阵各轮在配置阶段还会校验 `WINFRAMELESS_QT_VERSION` 实际解析的主版本（MinGW 作业固定以 Qt 5 配置）。另有一个 Ubuntu + Qt 6 的编译作业，保证非 Windows 平台持续可编译。Qt 5.9.9 使用 MSVC 2017 预编译包搭配 runner 的 MSVC 2022 编译器（二进制兼容）验证；Qt 5.9 以下版本仍是兼容目标，遇到问题请附上编译器版本提 issue。
 
 ## 构建选项
 
