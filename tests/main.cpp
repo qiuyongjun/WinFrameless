@@ -538,7 +538,8 @@ void runBuiltInButtonDeletionScenario()
     check("built-in close cleared", bar.closeButton() == nullptr ? 1 : 0, 1);
     bar.setMinimizeButtonVisible(false);
     bar.setCloseButtonVisible(false);
-    check("deleted buttons setters survive", 1, 1);
+    check("deleted buttons setters survive",
+          (bar.minimizeButton() == nullptr && bar.closeButton() == nullptr) ? 1 : 0, 1);
 }
 
 // 同一标签修改文本或切换解析格式后，命中结果必须同步变化。
@@ -588,7 +589,7 @@ void runMarkdownLabelScenario()
 
     auto *titleBar = new QWidget(&window);
     titleBar->setFixedHeight(32);
-    auto *linkLabel = new QLabel(QStringLiteral("[帮助](https://example.com)"), titleBar);
+    auto *linkLabel = new QLabel(QString::fromUtf8("[帮助](https://example.com)"), titleBar);
     linkLabel->setTextFormat(Qt::MarkdownText);
     linkLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
     auto *plainLabel = new QLabel(QStringLiteral("plain *text*"), titleBar);
