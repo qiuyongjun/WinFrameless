@@ -21,7 +21,7 @@ int main(int argc, char *argv[])
     if (!helper)   // 窗口已显示时 install() 会拒绝；示例里在 show() 之前调用，正常不会走到
         return 1;
     auto *titleBar = new winframeless::TitleBar(&window);
-    titleBar->setTitle(QStringLiteral("WinFrameless — minimal example"));
+    titleBar->setTitle(QStringLiteral("WinFrameless minimal example"));
     helper->attach(titleBar);
 
     auto *content = new QLabel(QStringLiteral("Drag the title bar, resize from any edge,\n"
