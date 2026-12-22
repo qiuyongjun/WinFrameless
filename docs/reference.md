@@ -146,6 +146,8 @@ connect(ui->btnClose, &QAbstractButton::clicked, this, &QWidget::close);
 | `TitleBar` | 现成标题栏：图标、标题、三键、悬停与最大化字形，接 `attach()` 即用 |
 | `TitleBar` 按钮 | `setMinimizeButtonVisible` / `setMaximizeButtonVisible` / `setCloseButtonVisible` / `setMaximizeEnabled` / `isMaximizeEnabled` |
 | `TitleBar` 悬停 | `setMaximizeButtonHovered` / `isMaximizeButtonHovered`：最大化键悬停镜像状态，通常由 `FramelessWindow` 驱动 |
+| `TitleBar` 标题与图标 | `setTitle` / `title` / `setIcon` / `icon`：不显式设置图标时自动跟随宿主 `windowIcon()`，传空图标恢复自动模式 |
+| `TitleBar` 按钮读取 | `maximizeButton()` / `minimizeButton()` / `closeButton()`：读取内置按钮；按钮被单独销毁后返回 `nullptr` |
 | `attach(titleBar)` | `TitleBar` 自动接线。换成普通标题栏会清除旧栏自动注册的按钮，保留手动指定的按钮 |
 | `attach(titleBar, maxButton)` | 显式注册最大化按钮；`nullptr` 清空；按钮建议放在标题栏内 |
 | `setMaximizeButton(button)` | 单独显式指定最大化按钮（`nullptr` 清空）；`QAbstractButton` 需自行把 `clicked` 接到 `toggleMaximized()`，非 `QAbstractButton` 点击由库直接切换 |
@@ -156,11 +158,14 @@ connect(ui->btnClose, &QAbstractButton::clicked, this, &QWidget::close);
 | `setAeroEnabled(bool)` | 系统阴影与最大化语义的总开关 |
 | `setResizeBorderWidth(int)` | 边缘命中区宽度，逻辑像素，默认 4 |
 | `toggleMaximized()` | 走系统语义切换最大化/还原 |
+| `apply()` | 立即应用原生样式；通常无需手动调用（Show/WinIdChange 与 setter 已自动触发），窗口尚无原生句柄时跳过 |
 | `maximizeButton()` / `isResizable()` / `isAeroEnabled()` / `resizeBorderWidth()` | 读取当前注册的按钮与选项状态 |
 | `setContentsMargins(...)` / `contentsMargins()` / `contentsRect()` / `getContentsMargins(...)` | 内容边距接口，内部自动叠加最大化补偿 |
 | `isSupported()` | 当前平台是否启用增强 |
 | `maximizeButtonHoverChanged(bool)` | 最大化按钮悬停变化（该区域归系统，需自绘） |
 | `WINFRAMELESS_VERSION` | 编译期版本号，与 `WINFRAMELESS_VERSION_CHECK(major, minor, patch)` 比较 |
+
+内容边距的基线规则：非最大化状态下绕过本类直接改宿主 `contentsMargins`，下次同步时以当前值为新基线；最大化期间宿主边距是"基线 + 补偿"，此时直接改会被视为已含补偿，还原后的基线为当前值逐边减去补偿（下限 0）。需要精确控制边距时统一使用上表接口。
 
 ## 常见问题
 

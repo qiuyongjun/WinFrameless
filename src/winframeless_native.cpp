@@ -219,6 +219,8 @@ bool FramelessWindow::nativeEvent(const QByteArray &eventType, void *message,
 
 #ifdef Q_OS_WIN
 // 仅拦截需要由库接管的消息，其他消息继续传给 Qt。
+// 约定：任何可能发出 maximizeButtonHoverChanged 的调用之后必须立即 return，
+// 不能再读写成员——槽函数允许同步销毁本对象（见 tests 的遮罩场景）。
 bool FramelessWindow::handleWindowsMessage(void *message, NativeEventResult *result)
 {
     if (!m_owner)
@@ -364,6 +366,9 @@ struct NativeHook
 };
 
 // 沿系统子类链转发，避免覆盖第三方后装的窗口过程。
+// refData 指向 helper：handleWindowsMessage() 处理悬停相关消息时会同步发出
+// maximizeButtonHoverChanged，接入方槽函数允许在此间销毁 helper。因此调用返回后
+// 不得再解引用 self——下面唯一访问它的 WM_NCDESTROY 分支不会触发信号。
 LRESULT CALLBACK NativeHook::subclassProc(HWND hwnd, UINT message, WPARAM wParam,
                                           LPARAM lParam, UINT_PTR id,
                                           DWORD_PTR refData)

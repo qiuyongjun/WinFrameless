@@ -132,8 +132,9 @@ public:
 
     // 兼容 QWidget 的边界接口（内部会在自定义边距之外叠加最大化补偿）。
     // 本类以 owner 的 contentsMargins 为基线：setupUi 之后首次应用原生样式时采集。
-    // 之后若绕过本类直接改窗口边距，还原时会以当前值为新基线，不会用旧值覆盖；
-    // 但仍建议统一走这里的接口，避免最大化状态下的语义歧义。
+    // 非最大化状态下绕过本类直接改窗口边距，还原时会以当前值为新基线，不会用旧值覆盖。
+    // 最大化期间 owner 的边距是"基线 + 补偿"：此时绕过本类直接改边距会被视为已含补偿，
+    // 还原后的基线为当前值逐边减去补偿（下限 0）。统一走这里的接口可避免该语义歧义。
     void setContentsMargins(const QMargins &margins);
     void setContentsMargins(int left, int top, int right, int bottom);
     QMargins contentsMargins() const;
