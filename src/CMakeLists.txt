@@ -114,7 +114,9 @@ if(WIN32)
     target_link_libraries(WinFrameless PRIVATE dwmapi user32 comctl32)
 endif()
 
-# 源码含中文注释与字符串，避免 MSVC 按本地代码页解析。
+# 库自身源码含 UTF-8 中文注释，避免 MSVC 按本地代码页解析。/utf-8 必须保持 PRIVATE：
+# 公开头文件均带 UTF-8 BOM（MSVC 按文件识别），若 PUBLIC 传递 /utf-8，会把 GBK 编码的
+# 消费端源码按 UTF-8 解析，导致其中 QStringLiteral 中文变乱码并触发 C4828（/WX 下报错）。
 if(MSVC)
     target_compile_options(WinFrameless PRIVATE /utf-8)
 elseif(MINGW)

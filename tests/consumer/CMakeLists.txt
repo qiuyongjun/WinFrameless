@@ -7,3 +7,13 @@ find_package(WinFrameless REQUIRED)
 
 add_executable(WinFramelessConsumer main.cpp)
 target_link_libraries(WinFramelessConsumer PRIVATE WinFrameless::WinFrameless)
+
+# 导出的目标同样不得传递 /utf-8；公开头文件与本文件均带 BOM，消费端无需 /utf-8。
+get_target_property(WF_INTERFACE_OPTS WinFrameless::WinFrameless INTERFACE_COMPILE_OPTIONS)
+if(WF_INTERFACE_OPTS)
+    foreach(_opt IN LISTS WF_INTERFACE_OPTS)
+        if(_opt MATCHES "utf-8")
+            message(FATAL_ERROR "导出的 WinFrameless 目标不得传递 /utf-8：${_opt}")
+        endif()
+    endforeach()
+endif()

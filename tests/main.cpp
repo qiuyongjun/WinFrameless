@@ -1179,6 +1179,374 @@ void runTitleBarScenario()
           plainHelper->maximizeButton() == nullptr ? 1 : 0, 1);
 }
 
+// 悬停信号的槽函数允许同步销毁 helper（见遮罩场景约定）。公开 setter / attach
+// 在 cancelMaximizeButtonPress() 发出 hover=false 后必须立即停止操作 this：
+// 既不能写已释放的成员，也不能在析构摘除后重新挂回窗口子类钩子与属性。
+void runHoverDeleteReentrancyScenario(int onlyMode = -1)
+{
+    const char *caseNames[8] = {
+        "setResizable",
+        "setAeroEnabled",
+        "setMaximizeButton",
+        "setTitleBar auto",
+        "attach1 to builtIn",
+        "attach1 to plain",
+        "attach2 plain bar",
+        "attach2 auto old bar"
+    };
+
+    for (int mode = 0; mode < 8; ++mode) {
+        if (onlyMode >= 0 && mode != onlyMode)
+            continue;
+        QWidget *window = new QWidget;
+        window->setWindowFlags(window->windowFlags() | Qt::Window
+                               | Qt::FramelessWindowHint);
+        window->resize(360, 220);
+
+        auto *layout = new QVBoxLayout(window);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        // mode 3/5/7 的旧栏带自动最大化按钮，让 setTitleBar 内部走解绑分支；
+        // 其余为手动按钮，覆盖 attach 自身后续调 bindMaximizeButton/setMaximizeButton 的路径。
+        const bool oldBuiltIn = (mode == 3 || mode == 5 || mode == 7);
+        QWidget *oldBar = nullptr;
+        QWidget *hoverButton = nullptr;
+        winframeless::TitleBar *oldBuiltInBar = nullptr;
+        if (oldBuiltIn) {
+            oldBuiltInBar = new winframeless::TitleBar(window);
+            oldBar = oldBuiltInBar;
+            hoverButton = oldBuiltInBar->maximizeButton();
+        } else {
+            auto *plainBar = new QWidget(window);
+            plainBar->setFixedHeight(32);
+            auto *btn = new QPushButton(plainBar);
+            btn->setFixedSize(28, 28);
+            auto *bl = new QHBoxLayout(plainBar);
+            bl->setContentsMargins(0, 0, 0, 0);
+            bl->addStretch();
+            bl->addWidget(btn);
+            oldBar = plainBar;
+            hoverButton = btn;
+        }
+        layout->addWidget(oldBar);
+        layout->addStretch();
+
+        auto *helper = new winframeless::FramelessWindow(window);
+        if (oldBuiltIn)
+            helper->attach(oldBuiltInBar);
+        else
+            helper->attach(oldBar, hoverButton);
+
+        window->show();
+        spinUntil([window]() { return window->internalWinId() != 0; });
+        layout->activate();
+        QCoreApplication::processEvents();
+
+        const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+        QPointer<winframeless::FramelessWindow> guard(helper);
+        bool hovered = false;
+        int hoverSignals = 0;
+        QObject::connect(helper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                         window, [&hovered, &hoverSignals](bool inside) {
+            hovered = inside;
+            ++hoverSignals;
+        });
+
+        const QPoint pos = hoverButton->mapTo(window, hoverButton->rect().center());
+        SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(window, pos));
+
+        char label[128];
+        std::snprintf(label, sizeof(label), "hover-del %.20s hover ready", caseNames[mode]);
+        check(label, (guard && hovered && hoverSignals == 1) ? 1 : 0, 1);
+
+        int deletes = 0;
+        QObject::connect(helper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                         window, [helper, &deletes](bool inside) {
+            if (!inside) {
+                ++deletes;
+                delete helper;
+            }
+        });
+
+        switch (mode) {
+        case 0:
+            helper->setResizable(false);
+            break;
+        case 1:
+            helper->setAeroEnabled(false);
+            break;
+        case 2: {
+            auto *otherBtn = new QPushButton(oldBar);
+            helper->setMaximizeButton(otherBtn);
+            break;
+        }
+        case 3: {
+            auto *plainOther = new QWidget(window);
+            helper->setTitleBar(plainOther);
+            break;
+        }
+        case 4: {
+            auto *newBuiltIn = new winframeless::TitleBar(window);
+            layout->addWidget(newBuiltIn);
+            helper->attach(newBuiltIn);
+            break;
+        }
+        case 5: {
+            auto *plainOther = new QWidget(window);
+            layout->addWidget(plainOther);
+            helper->attach(plainOther);
+            break;
+        }
+        case 6:
+        case 7: {
+            auto *plainOther = new QWidget(window);
+            auto *otherMax = new QPushButton(plainOther);
+            layout->addWidget(plainOther);
+            helper->attach(plainOther, otherMax);
+            break;
+        }
+        }
+
+        std::snprintf(label, sizeof(label), "hover-del %.20s helper gone once", caseNames[mode]);
+        check(label, (guard.isNull() && deletes == 1) ? 1 : 0, 1);
+        std::snprintf(label, sizeof(label), "hover-del %.20s hook not revived", caseNames[mode]);
+        check(label, GetPropW(hwnd, L"WinFrameless.Instance") == nullptr ? 1 : 0, 1);
+
+        delete window;
+        QCoreApplication::processEvents();
+    }
+
+    // 正向对照：槽只更新状态、不销毁 helper 时，守卫不得吞掉后续正常的样式与绑定更新。
+    if (onlyMode >= 0 && onlyMode != 8)
+        return;
+
+    QWidget window;
+    window.setWindowFlags(window.windowFlags() | Qt::Window | Qt::FramelessWindowHint);
+    window.resize(360, 200);
+    auto *bar = new QWidget(&window);
+    bar->setFixedHeight(32);
+    auto *maxBtn = new QPushButton(bar);
+    maxBtn->setFixedSize(28, 28);
+    auto *otherBtn = new QPushButton(bar);
+    otherBtn->setFixedSize(28, 28);
+    auto *barLayout = new QHBoxLayout(bar);
+    barLayout->setContentsMargins(0, 0, 0, 0);
+    barLayout->addStretch();
+    barLayout->addWidget(maxBtn);
+    barLayout->addWidget(otherBtn);
+    auto *layout = new QVBoxLayout(&window);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->addWidget(bar);
+    layout->addStretch();
+
+    winframeless::FramelessWindow helper(&window);
+    helper.attach(bar, maxBtn);
+    bool liveHovered = false;
+    int liveHoverEvents = 0;
+    QObject::connect(&helper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                     &window, [&liveHovered, &liveHoverEvents](bool inside) {
+        liveHovered = inside;
+        ++liveHoverEvents;
+    });
+
+    window.show();
+    spinUntil([&window]() { return window.internalWinId() != 0; });
+    layout->activate();
+    QCoreApplication::processEvents();
+
+    const HWND hwnd = reinterpret_cast<HWND>(window.winId());
+    const QPoint maxPos = maxBtn->mapTo(&window, maxBtn->rect().center());
+    SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&window, maxPos));
+    check("hover-live initial hover", liveHovered ? 1 : 0, 1);
+
+    helper.setResizable(false);
+    check("hover-live setResizable keeps helper hover reset",
+          (liveHovered ? 0 : 1), 1);
+    check("hover-live hook belongs to live helper",
+          GetPropW(hwnd, L"WinFrameless.Instance") == static_cast<void *>(&helper) ? 1 : 0, 1);
+    spinUntil([hwnd]() { return (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME) == 0; });
+    check("hover-live thick frame removed",
+          (GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME) ? 1 : 0, 0);
+
+    helper.setResizable(true);
+    layout->activate();
+    SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON,
+                screenLParam(&window, maxBtn->mapTo(&window, maxBtn->rect().center())));
+    check("hover-live re-hover before rebind", liveHovered ? 1 : 0, 1);
+
+    helper.setMaximizeButton(otherBtn);
+    check("hover-live rebind unhovers old button", liveHovered ? 0 : 1, 1);
+    check("hover-live rebind sets new button", helper.maximizeButton() == otherBtn ? 1 : 0, 1);
+    layout->activate();
+    const QPoint otherPos = otherBtn->mapTo(&window, otherBtn->rect().center());
+    check("hover-live new button returns HTMAXBUTTON", hitTest(&window, otherPos), HTMAXBUTTON);
+    check("hover-live old button drops HTMAXBUTTON",
+          hitTest(&window, maxBtn->mapTo(&window, maxBtn->rect().center())), HTCLIENT);
+}
+
+// 在原生消息（如 SC_RESTORE 触发的 WM_SYSCOMMAND）同步派发期间销毁 helper 的宿主窗口，
+// 模拟接入方在自定义 nativeEvent / 窗口过程回调里卸载无边框模块。
+class NativeEventDeleteWindow : public QWidget
+{
+public:
+    NativeEventDeleteWindow() : m_target(nullptr), m_armed(false) {}
+
+    winframeless::FramelessWindow *m_target;
+    bool m_armed;
+
+protected:
+    bool nativeEvent(const QByteArray &eventType, void *message,
+                     winframeless::FramelessWindow::NativeEventResult *result) override
+    {
+        MSG *msg = static_cast<MSG *>(message);
+        if (m_armed && m_target && msg && msg->message == WM_SYSCOMMAND
+                && (msg->wParam & 0xFFF0) == SC_RESTORE) {
+            m_armed = false;
+            delete m_target;
+            m_target = nullptr;
+        }
+        return QWidget::nativeEvent(eventType, message, result);
+    }
+};
+
+// 悬停信号的槽（以及 restoreIfCannotMaximize 同步消息里的 nativeEvent）销毁 helper 时，
+// 窗口 Hide / 状态变化与 setResizable / setAeroEnabled 都不得继续读写 this。
+void runHoverDeleteEventScenario(int onlyCase = -1)
+{
+    // 0: window->hide()（QEvent::Hide）；1: 公开 handleWindowStateChange()；
+    // 2: window->showFullScreen()（事件过滤器走 WindowStateChange）
+    const char *eventCaseNames[3] = { "window-hide", "state-method", "window-fullscreen" };
+    for (int mode = 0; mode < 3; ++mode) {
+        if (onlyCase >= 0 && mode != onlyCase)
+            continue;
+        QWidget *window = new QWidget;
+        window->setWindowFlags(window->windowFlags() | Qt::Window
+                               | Qt::FramelessWindowHint);
+        window->resize(360, 220);
+
+        auto *bar = new QWidget(window);
+        bar->setFixedHeight(32);
+        auto *btn = new QPushButton(bar);
+        btn->setFixedSize(28, 28);
+        auto *bl = new QHBoxLayout(bar);
+        bl->setContentsMargins(0, 0, 0, 0);
+        bl->addStretch();
+        bl->addWidget(btn);
+        auto *layout = new QVBoxLayout(window);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(bar);
+        layout->addStretch();
+
+        auto *helper = new winframeless::FramelessWindow(window);
+        helper->attach(bar, btn);
+
+        bool hovered = false;
+        QObject::connect(helper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                         window, [&hovered](bool inside) { hovered = inside; });
+
+        window->show();
+        spinUntil([window]() { return window->internalWinId() != 0; });
+        layout->activate();
+        QCoreApplication::processEvents();
+
+        const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+        const QPoint pos = btn->mapTo(window, btn->rect().center());
+        SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(window, pos));
+
+        char label[128];
+        std::snprintf(label, sizeof(label), "hover-del %.20s hover ready", eventCaseNames[mode]);
+        check(label, hovered ? 1 : 0, 1);
+        if (!hovered) {
+            delete window;
+            continue;
+        }
+
+        QPointer<winframeless::FramelessWindow> guard(helper);
+        int deletes = 0;
+        QObject::connect(helper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                         window, [helper, &deletes](bool inside) {
+            if (!inside) {
+                ++deletes;
+                delete helper;
+            }
+        });
+
+        if (mode == 0)
+            window->hide();
+        else if (mode == 1)
+            helper->handleWindowStateChange();
+        else
+            window->showFullScreen();
+
+        std::snprintf(label, sizeof(label), "hover-del %.20s helper gone once", eventCaseNames[mode]);
+        check(label, (guard.isNull() && deletes == 1) ? 1 : 0, 1);
+        std::snprintf(label, sizeof(label), "hover-del %.20s hook removed", eventCaseNames[mode]);
+        check(label, GetPropW(hwnd, L"WinFrameless.Instance") == nullptr ? 1 : 0, 1);
+
+        window->hide();
+        delete window;
+        QCoreApplication::processEvents();
+    }
+
+    // 3/4: 最大化状态下 setResizable(false) / setAeroEnabled(false) 在
+    // restoreIfCannotMaximize() 的同步 SC_RESTORE 里被 nativeEvent 销毁 helper。
+    const char *restoreCaseNames[2] = { "setResizable", "setAeroEnabled" };
+    for (int mode = 0; mode < 2; ++mode) {
+        const int caseIndex = mode + 3;
+        if (onlyCase >= 0 && caseIndex != onlyCase)
+            continue;
+
+        auto *window = new NativeEventDeleteWindow;
+        window->setWindowFlags(window->windowFlags() | Qt::Window
+                               | Qt::FramelessWindowHint);
+        window->resize(360, 220);
+        auto *bar = new QWidget(window);
+        bar->setFixedHeight(32);
+        auto *btn = new QPushButton(bar);
+        btn->setFixedSize(28, 28);
+        auto *bl = new QHBoxLayout(bar);
+        bl->setContentsMargins(0, 0, 0, 0);
+        bl->addStretch();
+        bl->addWidget(btn);
+        auto *layout = new QVBoxLayout(window);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(bar);
+        layout->addStretch();
+
+        auto *helper = new winframeless::FramelessWindow(window);
+        helper->attach(bar, btn);
+        window->show();
+        spinUntil([window]() { return window->internalWinId() != 0; });
+        const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+        SendMessage(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+        spinUntil([hwnd]() { return IsZoomed(hwnd) != FALSE; });
+
+        char label[128];
+        std::snprintf(label, sizeof(label), "hover-del restore %s zoomed", restoreCaseNames[mode]);
+        check(label, IsZoomed(hwnd) ? 1 : 0, 1);
+
+        QPointer<winframeless::FramelessWindow> guard(helper);
+        window->m_target = helper;
+        window->m_armed = true;
+        if (mode == 0)
+            helper->setResizable(false);
+        else
+            helper->setAeroEnabled(false);
+
+        std::snprintf(label, sizeof(label), "hover-del restore %s helper gone",
+                      restoreCaseNames[mode]);
+        check(label, (guard.isNull() && window->m_target == nullptr
+                      && !window->m_armed) ? 1 : 0, 1);
+        std::snprintf(label, sizeof(label), "hover-del restore %s hook removed",
+                      restoreCaseNames[mode]);
+        check(label, GetPropW(hwnd, L"WinFrameless.Instance") == nullptr ? 1 : 0, 1);
+
+        delete window;
+        QCoreApplication::processEvents();
+    }
+}
+
 void runOptionsScenario()
 {
     // 选项类 API 的取值与边界：这些接口不依赖原生窗口，可在非显示状态下验证。
@@ -1285,6 +1653,8 @@ int main(int argc, char *argv[])
     runMinimizedRestoreScenario();
     runInstallContractScenario();
     runTitleBarScenario();
+    runHoverDeleteReentrancyScenario();
+    runHoverDeleteEventScenario();
     runOptionsScenario();
     runDialogScenario();
 

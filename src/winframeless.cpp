@@ -97,17 +97,28 @@ FramelessWindow *FramelessWindow::install(QWidget *window)
 // 普通标题栏保留显式按钮，内置标题栏自动注册自己的按钮。
 void FramelessWindow::attach(QWidget *titleBar)
 {
+    // setTitleBar / bindMaximizeButton 内的悬停复位信号允许槽同步销毁本对象。
+    QPointer<FramelessWindow> guard(this);
     setTitleBar(titleBar);
+    if (!guard)
+        return;
     if (TitleBar *bar = qobject_cast<TitleBar *>(titleBar))
         bindMaximizeButton(bar->maximizeButton(), true);
+    if (!guard)
+        return;
     apply();
 }
 
 // 两参形式允许显式传入 nullptr 清除按钮。
 void FramelessWindow::attach(QWidget *titleBar, QWidget *maximizeButton)
 {
+    QPointer<FramelessWindow> guard(this);
     setTitleBar(titleBar);
+    if (!guard)
+        return;
     setMaximizeButton(maximizeButton);
+    if (!guard)
+        return;
     apply();
 }
 
@@ -128,8 +139,14 @@ void FramelessWindow::setResizable(bool resizable)
 {
     m_resizable = resizable;
     if (!canMaximize()) {
+        QPointer<FramelessWindow> guard(this);
         cancelMaximizeButtonPress();
+        if (!guard)
+            return;
+        // SC_RESTORE 同步进入窗口过程链与用户 nativeEvent，期间本对象也可能被销毁。
         restoreIfCannotMaximize();
+        if (!guard)
+            return;
     }
     syncMaximizeButtonHint();
     syncTitleBarMaximizeState();
@@ -153,14 +170,19 @@ void FramelessWindow::setTitleBar(QWidget *titleBar)
                  "否则命中测试不会生效。");
     }
 
-    TitleBarState &state = *m_titleBarState;
-    disconnect(state.hoverConnection);
-    disconnect(state.maximizeConnection);
+    disconnect(m_titleBarState->hoverConnection);
+    disconnect(m_titleBarState->maximizeConnection);
     if (TitleBar *oldBar = qobject_cast<TitleBar *>(m_titleBar.data()))
         oldBar->setMaximizeButtonHovered(false);
-    if (state.automaticButton)
-        bindMaximizeButton(nullptr, false);
 
+    QPointer<FramelessWindow> guard(this);
+    if (m_titleBarState->automaticButton)
+        bindMaximizeButton(nullptr, false);
+    if (!guard)
+        return;
+
+    // state 引用在确认 this 存活后再取，不跨信号发射点持有。
+    TitleBarState &state = *m_titleBarState;
     m_titleBar = titleBar;
     m_dragWidgets.clear();
 
@@ -209,8 +231,7 @@ void FramelessWindow::setMaximizeButton(QWidget *button)
 // 即使指针没变，显式指定原来的自动按钮也会改变其解绑规则。
 void FramelessWindow::bindMaximizeButton(QWidget *button, bool automatic)
 {
-    TitleBarState &state = *m_titleBarState;
-    state.automaticButton = automatic && button;
+    m_titleBarState->automaticButton = automatic && button;
     if (m_maximizeButton.data() == button)
         return;
 
@@ -219,12 +240,16 @@ void FramelessWindow::bindMaximizeButton(QWidget *button, bool automatic)
                  "HTMAXBUTTON 命中不会生效。");
     }
 
-    disconnect(state.buttonDestroyedConnection);
+    disconnect(m_titleBarState->buttonDestroyedConnection);
+    QPointer<FramelessWindow> guard(this);
     cancelMaximizeButtonPress();
+    if (!guard)
+        return;
+
     m_maximizeButton = button;
     if (button) {
         // QPointer 只会清空指针，不能代替捕获和悬停状态的清理。
-        state.buttonDestroyedConnection = connect(button, &QObject::destroyed, this, [this]() {
+        m_titleBarState->buttonDestroyedConnection = connect(button, &QObject::destroyed, this, [this]() {
             m_maximizeButton.clear();
             m_titleBarState->automaticButton = false;
             cancelMaximizeButtonPress();
@@ -242,8 +267,14 @@ void FramelessWindow::setAeroEnabled(bool enabled)
 {
     m_aeroEnabled = enabled;
     if (!canMaximize()) {
+        QPointer<FramelessWindow> guard(this);
         cancelMaximizeButtonPress();
+        if (!guard)
+            return;
+        // 同 setResizable：同步 SC_RESTORE 期间本对象可能被销毁。
         restoreIfCannotMaximize();
+        if (!guard)
+            return;
     }
     syncMaximizeButtonHint();
     syncTitleBarMaximizeState();
@@ -323,12 +354,16 @@ void FramelessWindow::finishMaximizeButtonPress(const QPoint &windowPos)
 // 换键或销毁时也可能只有悬停，没有按压。
 void FramelessWindow::cancelMaximizeButtonPress()
 {
+    // releaseMouseCapture() 释放捕获时 Qt 可能同步派发 Leave 事件触发外部代码。
+    QPointer<FramelessWindow> guard(this);
     if (m_maximizePressed) {
         m_maximizePressed = false;
         if (QAbstractButton *button = qobject_cast<QAbstractButton *>(m_maximizeButton.data()))
             button->setDown(false);
         releaseMouseCapture();
     }
+    if (!guard)
+        return;
     updateMaximizeButtonHover(false);
 }
 
@@ -363,7 +398,10 @@ void FramelessWindow::handleWindowStateChange()
     if (!m_owner)
         return;
 
+    QPointer<FramelessWindow> guard(this);
     updateMaximizeButtonHover(false);
+    if (!guard)
+        return;
 
     if (!m_owner->isFullScreen()) {
 #ifdef Q_OS_WIN
@@ -390,10 +428,11 @@ void FramelessWindow::handleEvent(QEvent *event)
     case QEvent::Hide:
         // 代码路径隐藏窗口时系统不会补发 WM_NCMOUSELEAVE：悬停高亮与跟踪
         // 登记都要复位，否则重新显示后会残留高亮，或收不到下一次离开消息。
-        updateMaximizeButtonHover(false);
+        // 成员先清完再发悬停信号：槽函数可能同步销毁本对象。
 #ifdef Q_OS_WIN
         m_ncMouseTracked = false;
 #endif
+        updateMaximizeButtonHover(false);
         break;
     case QEvent::WinIdChange:
     case QEvent::Show:
@@ -413,8 +452,12 @@ void FramelessWindow::handleEvent(QEvent *event)
 // 只观察宿主事件，保留 Qt 默认派发。
 bool FramelessWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == m_owner.data())
+    if (watched == m_owner.data()) {
+        QPointer<FramelessWindow> guard(this);
         handleEvent(event);
+        if (!guard)
+            return false;
+    }
     return QObject::eventFilter(watched, event);
 }
 

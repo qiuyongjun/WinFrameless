@@ -2,6 +2,23 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### 修复
+
+- 最大化按钮悬停期间调用 `setResizable` / `setAeroEnabled` / `setMaximizeButton` /
+  `setTitleBar` / `attach`，或触发窗口隐藏（`QEvent::Hide`）、状态变化
+  （`handleWindowStateChange`）、禁用最大化时的同步 `SC_RESTORE` 还原时，若外部
+  回调（悬停信号槽或 `nativeEvent`）同步销毁 helper，公开接口与事件过滤器在返回后
+  不再读写已释放对象或重新挂回原生窗口钩子；补充 `QPointer` 生命周期守卫与回归断言
+  （含 ASan 反向验证）
+- 修复 MSVC 中文代码页（CP936）+ Qt 5 下 `find_package` / `add_subdirectory`
+  消费端未显式开启 `/utf-8` 时，公开头文件中文注释被按 GBK 误读导致 `C1070` /
+  `C1020` 编译失败：`winframeless_export.h` 与 `winframeless_titlebar.h` 补齐
+  UTF-8 BOM（三个公开头文件均带 BOM，MSVC 按文件识别编码），库自身 `/utf-8` 保持
+  `PRIVATE`，不向消费端传递 `/utf-8` 以免破坏 GBK 编码的消费端源码中的
+  `QStringLiteral` 或触发 `C4828`；并在文档中写明「直接复制源码」的编码设置方法
+
 ## [1.5.3] - 2026-12-17
 
 ### 修复

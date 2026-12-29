@@ -22,7 +22,7 @@ ctest --test-dir build -C Release --output-on-failure
 | Qt | 5.9 与 6.x 都要能编译；不使用 Qt 6 独有 API |
 | C++ | C++11；不用 `std::optional`、结构化绑定等 |
 | 平台 | 非 Windows 必须能编译通过（增强逻辑不生效） |
-| 编码 | 源码 UTF-8；中文字面量沿用 `QString::fromUtf8`，避免 MSVC 2015 的 `u""` 缺陷 |
+| 编码 | 源码 UTF-8；公开头文件（`winframeless.h`、`winframeless_export.h`、`winframeless_titlebar.h`）保留 UTF-8 BOM，避免消费端未开 `/utf-8` 时按本地代码页误读；中文字面量沿用 `QString::fromUtf8`，避免 MSVC 2015 的 `u""` 缺陷 |
 
 ## 改动约定
 

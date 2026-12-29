@@ -1,4 +1,4 @@
-#ifndef WINFRAMELESS_EXPORT_H
+﻿#ifndef WINFRAMELESS_EXPORT_H
 #define WINFRAMELESS_EXPORT_H
 
 #include <QtGlobal>

@@ -1,4 +1,4 @@
-#ifndef WINFRAMELESS_TITLEBAR_H
+﻿#ifndef WINFRAMELESS_TITLEBAR_H
 #define WINFRAMELESS_TITLEBAR_H
 
 #include "winframeless_export.h"

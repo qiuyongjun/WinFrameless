@@ -157,6 +157,7 @@ public:
 signals:
     // 最大化按钮的悬停状态变化。该区域由系统接管，Qt 收不到 Enter/Leave，
     // 需要悬停视觉反馈的接入方可通过此信号自绘按钮。
+    // 允许槽函数同步销毁本对象；公开接口在信号返回后会校验对象仍存活才继续执行。
     void maximizeButtonHoverChanged(bool hovered);
 
 private:

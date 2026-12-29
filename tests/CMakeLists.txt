@@ -3,6 +3,17 @@ add_executable(WinFramelessTests main.cpp)
 target_link_libraries(WinFramelessTests PRIVATE WinFrameless::WinFrameless)
 winframeless_copy_runtime_deps(WinFramelessTests)
 
+# 公开头文件带 UTF-8 BOM，/utf-8 只能是 PRIVATE：传给消费端会把 GBK 编码的消费端源码
+# 按 UTF-8 解析，破坏其中的 QStringLiteral 并触发 C4828（/WX 下直接报错）。
+get_target_property(_wf_interface_opts WinFrameless INTERFACE_COMPILE_OPTIONS)
+if(_wf_interface_opts)
+    foreach(_opt IN LISTS _wf_interface_opts)
+        if(_opt MATCHES "utf-8")
+            message(FATAL_ERROR "WinFrameless 不得向消费端传递 /utf-8：${_opt}")
+        endif()
+    endforeach()
+endif()
+
 add_test(NAME winframeless-tests COMMAND WinFramelessTests)
 
 if(WINFRAMELESS_INSTALL)

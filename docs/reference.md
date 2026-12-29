@@ -53,7 +53,9 @@ include(path/to/src/winframeless.pri)
 
 ### 直接复制源码
 
-把 `src/` 下的头文件和 cpp 加入工程，并链接 `dwmapi`、`user32`、`comctl32`（`comctl32` 提供 `SetWindowSubclass` 等窗口子类化 API）。
+把 `src/` 下的头文件和 cpp 加入工程，并链接 `dwmapi`、`user32`、`comctl32`（`comctl32` 提供 `SetWindowSubclass` 等窗口子类化 API）。三个公开头文件均为带 UTF-8 BOM 的 UTF-8：MSVC 按文件识别 BOM，消费端不开 `/utf-8` 也不会把公开头文件的中文注释按 GBK 误读（CMake 目标的 `/utf-8` 仅为 `PRIVATE`，不会传给消费端；`.pri` 会把 `/utf-8` 加进所在 qmake 目标）。
+
+MSVC 工程直接复制 `.cpp` 源码时，请**只给拷进来的库自身几个 `.cpp` 单独开启 `/utf-8`**（在 Visual Studio 中选中这些 `.cpp` → 属性 → C/C++ → 命令行 → 附加选项填 `/utf-8`），不要在中文代码页（CP936）下给整个工程全局开 `/utf-8`：如果你自己的源码是 GBK 编码保存的，全局 `/utf-8` 会把其中的 `QStringLiteral` 中文解析成乱码，并触发 `C4828`（开启 `/WX` 时直接编译失败）。
 
 ## 支持范围
 
@@ -162,7 +164,7 @@ connect(ui->btnClose, &QAbstractButton::clicked, this, &QWidget::close);
 | `maximizeButton()` / `isResizable()` / `isAeroEnabled()` / `resizeBorderWidth()` | 读取当前注册的按钮与选项状态 |
 | `setContentsMargins(...)` / `contentsMargins()` / `contentsRect()` / `getContentsMargins(...)` | 内容边距接口，内部自动叠加最大化补偿 |
 | `isSupported()` | 当前平台是否启用增强 |
-| `maximizeButtonHoverChanged(bool)` | 最大化按钮悬停变化（该区域归系统，需自绘） |
+| `maximizeButtonHoverChanged(bool)` | 最大化按钮悬停变化（该区域归系统，需自绘）；允许在槽函数中同步销毁 helper |
 | `WINFRAMELESS_VERSION` | 编译期版本号，与 `WINFRAMELESS_VERSION_CHECK(major, minor, patch)` 比较 |
 
 内容边距的基线规则：非最大化状态下绕过本类直接改宿主 `contentsMargins`，下次同步时以当前值为新基线；最大化期间宿主边距是"基线 + 补偿"，此时直接改会被视为已含补偿，还原后的基线为当前值逐边减去补偿（下限 0）。需要精确控制边距时统一使用上表接口。
