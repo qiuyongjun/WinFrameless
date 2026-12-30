@@ -137,9 +137,9 @@ void FramelessWindow::setAutoDetectDragWidgets(bool enabled)
 // 禁用缩放会一并取消最大化能力。
 void FramelessWindow::setResizable(bool resizable)
 {
+    QPointer<FramelessWindow> guard(this);
     m_resizable = resizable;
     if (!canMaximize()) {
-        QPointer<FramelessWindow> guard(this);
         cancelMaximizeButtonPress();
         if (!guard)
             return;
@@ -148,8 +148,14 @@ void FramelessWindow::setResizable(bool resizable)
         if (!guard)
             return;
     }
+    // setWindowFlags 重建句柄（WinIdChange）与 setEnabled（EnabledChange）同样会
+    // 同步进入外部回调；canMaximize() 为 true 时上面没有进入守卫块，这里也要校验。
     syncMaximizeButtonHint();
+    if (!guard)
+        return;
     syncTitleBarMaximizeState();
+    if (!guard)
+        return;
     applyNativeStyle();
 }
 
@@ -189,9 +195,11 @@ void FramelessWindow::setTitleBar(QWidget *titleBar)
     if (TitleBar *bar = qobject_cast<TitleBar *>(titleBar)) {
         state.hoverConnection = connect(this, &FramelessWindow::maximizeButtonHoverChanged,
                                         bar, [this](bool hovered) {
-            // 标题栏析构期间子按钮仍可能发出 destroyed。
+            // 标题栏析构期间子按钮仍可能发出 destroyed；手动改绑最大化按钮后内置
+            // 按钮不再是悬停对象，不能把当前按钮的高亮串到它上面。
             if (TitleBar *current = qobject_cast<TitleBar *>(m_titleBar.data()))
-                current->setMaximizeButtonHovered(hovered);
+                if (current->maximizeButton() == m_maximizeButton)
+                    current->setMaximizeButtonHovered(hovered);
         });
         state.maximizeConnection = connect(bar, &TitleBar::maximizeRequested,
                                            this, &FramelessWindow::toggleMaximized);
@@ -265,9 +273,9 @@ QWidget *FramelessWindow::maximizeButton() const
 // 关闭 Aero 后同步取消系统和标题栏的最大化能力。
 void FramelessWindow::setAeroEnabled(bool enabled)
 {
+    QPointer<FramelessWindow> guard(this);
     m_aeroEnabled = enabled;
     if (!canMaximize()) {
-        QPointer<FramelessWindow> guard(this);
         cancelMaximizeButtonPress();
         if (!guard)
             return;
@@ -276,8 +284,13 @@ void FramelessWindow::setAeroEnabled(bool enabled)
         if (!guard)
             return;
     }
+    // 同 setResizable：setWindowFlags 与 setEnabled 的同步回调可销毁本对象。
     syncMaximizeButtonHint();
+    if (!guard)
+        return;
     syncTitleBarMaximizeState();
+    if (!guard)
+        return;
     applyNativeStyle();
 }
 

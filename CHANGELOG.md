@@ -12,6 +12,14 @@
   回调（悬停信号槽或 `nativeEvent`）同步销毁 helper，公开接口与事件过滤器在返回后
   不再读写已释放对象或重新挂回原生窗口钩子；补充 `QPointer` 生命周期守卫与回归断言
   （含 ASan 反向验证）
+- 补齐其余同步原生/Qt 消息路径销毁 helper 的重入守卫：`applyNativeStyle()` 在
+  `SetWindowPos(SWP_FRAMECHANGED)` 同步派发消息后先校验 `this` 与宿主仍存活；
+  `setResizable` / `setAeroEnabled` 尾部的 `setWindowFlags`（`WinIdChange`）与
+  `setEnabled`（`EnabledChange`）回调中销毁 helper 时立即停止后续操作，避免
+  use-after-free 或重新挂回原生窗口钩子
+- 修复内置 `TitleBar` 的最大化按钮改绑为其他控件（`setMaximizeButton` / `attach`
+  两参形式）后，悬停信号仍点亮内置最大化按钮的问题：仅当当前最大化按钮仍是该内置
+  按钮时才同步 `TitleBar` 的悬停镜像
 - 修复 MSVC 中文代码页（CP936）+ Qt 5 下 `find_package` / `add_subdirectory`
   消费端未显式开启 `/utf-8` 时，公开头文件中文注释被按 GBK 误读导致 `C1070` /
   `C1020` 编译失败：`winframeless_export.h` 与 `winframeless_titlebar.h` 补齐

@@ -1547,6 +1547,185 @@ void runHoverDeleteEventScenario(int onlyCase = -1)
     }
 }
 
+// 在指定事件到达时销毁独立的观察者 helper：事件接收者本身保持存活，
+// 不触发 Qt 在接收者自身过滤器里自删对象的问题。
+class DeleteHelperOnEventFilter : public QObject
+{
+public:
+    DeleteHelperOnEventFilter(QEvent::Type type, winframeless::FramelessWindow *target)
+        : m_type(type), m_target(target), m_deletes(0) {}
+
+    int m_deletes;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == m_type && m_target) {
+            winframeless::FramelessWindow *target = m_target;
+            m_target = nullptr;
+            ++m_deletes;
+            delete target;
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    QEvent::Type m_type;
+    winframeless::FramelessWindow *m_target;
+};
+
+// 在 SetWindowPos(SWP_FRAMECHANGED) 同步派发的 WM_WINDOWPOSCHANGING 里销毁 helper。
+class WindowPosDeleteWindow : public QWidget
+{
+public:
+    WindowPosDeleteWindow() : m_target(nullptr), m_armed(false) {}
+
+    winframeless::FramelessWindow *m_target;
+    bool m_armed;
+
+protected:
+    bool nativeEvent(const QByteArray &eventType, void *message,
+                     winframeless::FramelessWindow::NativeEventResult *result) override
+    {
+        MSG *msg = static_cast<MSG *>(message);
+        if (m_armed && m_target && msg && msg->message == WM_WINDOWPOSCHANGING) {
+            m_armed = false;
+            delete m_target;
+            m_target = nullptr;
+        }
+        return QWidget::nativeEvent(eventType, message, result);
+    }
+};
+
+// applyNativeStyle 的 SetWindowPos 与 setResizable/setAeroEnabled 尾部的
+// setWindowFlags / setEnabled 都会同步派发外部事件；期间销毁 helper 后不得再
+// 读写已释放对象，也不得在析构摘除后重新挂回原生窗口钩子。
+void runNativeStyleAndSetterDeleteScenario()
+{
+    // 1: apply() -> applyNativeStyle() -> SetWindowPos -> nativeEvent(WM_WINDOWPOSCHANGING)
+    {
+        WindowPosDeleteWindow *window = new WindowPosDeleteWindow;
+        window->setWindowFlags(window->windowFlags() | Qt::Window | Qt::FramelessWindowHint);
+        window->resize(360, 220);
+        window->show();
+        spinUntil([window]() { return window->internalWinId() != 0; });
+        auto *helper = new winframeless::FramelessWindow(window);
+        window->m_target = helper;
+        const HWND hwnd = reinterpret_cast<HWND>(window->internalWinId());
+        // 人为去掉 WS_THICKFRAME，保证 apply() 进入 SetWindowPos(SWP_FRAMECHANGED)。
+        SetWindowLongPtr(hwnd, GWL_STYLE,
+                         GetWindowLongPtr(hwnd, GWL_STYLE) & ~static_cast<LONG_PTR>(WS_THICKFRAME));
+        QPointer<winframeless::FramelessWindow> guard(helper);
+        window->m_armed = true;
+        helper->apply();
+        check("hover-del apply nativeEvent helper gone once",
+              (guard.isNull() && window->m_target == nullptr && !window->m_armed) ? 1 : 0, 1);
+        check("hover-del apply nativeEvent hook removed",
+              GetPropW(reinterpret_cast<HWND>(window->internalWinId()),
+                       L"WinFrameless.Instance") == nullptr ? 1 : 0, 1);
+        delete window;
+        QCoreApplication::processEvents();
+    }
+
+    // 2: 隐藏但已有原生句柄的窗口，setResizable(false) 改标志触发 WinIdChange 删除 helper
+    {
+        QWidget *window = new QWidget;
+        window->setWindowFlags(window->windowFlags() | Qt::Window | Qt::FramelessWindowHint);
+        window->resize(360, 220);
+        window->winId();
+        auto *helper = new winframeless::FramelessWindow(window);
+        DeleteHelperOnEventFilter filter(QEvent::WinIdChange, helper);
+        window->installEventFilter(&filter);
+        QPointer<winframeless::FramelessWindow> guard(helper);
+        helper->setResizable(false);
+        check("hover-del setResizable WinIdChange helper gone once",
+              (guard.isNull() && filter.m_deletes == 1) ? 1 : 0, 1);
+        check("hover-del setResizable WinIdChange hook removed",
+              GetPropW(reinterpret_cast<HWND>(window->internalWinId()),
+                       L"WinFrameless.Instance") == nullptr ? 1 : 0, 1);
+        delete window;
+        QCoreApplication::processEvents();
+    }
+
+    // 3: setAeroEnabled(true) 时 canMaximize() 为 true（不进入禁用守卫块），
+    //    setEnabled(true) 的 EnabledChange 事件过滤器删除 helper
+    {
+        QWidget *window = new QWidget;
+        window->setWindowFlags(window->windowFlags() | Qt::Window | Qt::FramelessWindowHint);
+        window->resize(360, 220);
+        auto *bar = new winframeless::TitleBar(window);
+        bar->setGeometry(0, 0, window->width(), bar->height());
+        auto *helper = new winframeless::FramelessWindow(window);
+        helper->attach(bar);
+        helper->setAeroEnabled(false);
+        window->show();
+        spinUntil([window]() { return window->internalWinId() != 0; });
+        QWidget *maxButton = bar->maximizeButton();
+        DeleteHelperOnEventFilter filter(QEvent::EnabledChange, helper);
+        maxButton->installEventFilter(&filter);
+        QPointer<winframeless::FramelessWindow> guard(helper);
+        helper->setAeroEnabled(true);
+        check("hover-del setAeroEnabled EnabledChange helper gone once",
+              (guard.isNull() && filter.m_deletes == 1) ? 1 : 0, 1);
+        check("hover-del setAeroEnabled EnabledChange hook removed",
+              GetPropW(reinterpret_cast<HWND>(window->internalWinId()),
+                       L"WinFrameless.Instance") == nullptr ? 1 : 0, 1);
+        delete window;
+        QCoreApplication::processEvents();
+    }
+}
+
+// 内置 TitleBar 改绑其他最大化按钮后，内置按钮不得再镜像当前按钮的悬停信号。
+void runRebindTitleBarHoverScenario()
+{
+    // 必须在 window 之前声明：window 析构触发 Hide 复位悬停时仍可能回调下面的槽。
+    int hoverSignals = 0;
+    bool hoveredState = false;
+
+    QWidget window;
+    window.setWindowFlags(window.windowFlags() | Qt::Window | Qt::FramelessWindowHint);
+    window.resize(420, 200);
+    auto *bar = new winframeless::TitleBar(&window);
+    auto *otherButton = new QWidget(bar);
+    otherButton->setFixedSize(46, 32);
+    static_cast<QHBoxLayout *>(bar->layout())->insertWidget(2, otherButton);
+    auto *layout = new QVBoxLayout(&window);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(bar);
+    layout->addStretch();
+
+    auto *helper = winframeless::FramelessWindow::install(&window);
+    helper->attach(bar);
+    window.show();
+    spinUntil([&window]() { return window.internalWinId() != 0; });
+    layout->activate();
+    QCoreApplication::processEvents();
+
+    const HWND hwnd = reinterpret_cast<HWND>(window.internalWinId());
+    QWidget *builtInMax = bar->maximizeButton();
+    const QPoint builtInPos = builtInMax->mapTo(&window, builtInMax->rect().center());
+    SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&window, builtInPos));
+    check("rebind hover built-in initially hovered", bar->isMaximizeButtonHovered() ? 1 : 0, 1);
+
+    helper->setMaximizeButton(otherButton);
+    check("rebind hover helper button switched", helper->maximizeButton() == otherButton ? 1 : 0, 1);
+    check("rebind hover clears built-in on switch", bar->isMaximizeButtonHovered() ? 0 : 1, 1);
+
+    QObject::connect(helper, &winframeless::FramelessWindow::maximizeButtonHoverChanged,
+                     &window, [&hoverSignals, &hoveredState](bool inside) {
+        ++hoverSignals;
+        hoveredState = inside;
+    });
+
+    const QPoint otherPos = otherButton->mapTo(&window, otherButton->rect().center());
+    SendMessage(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(&window, otherPos));
+    check("rebind hover other point is max hit", hitTest(&window, otherPos), HTMAXBUTTON);
+    check("rebind hover signal emitted on other",
+          (hoveredState && hoverSignals == 1) ? 1 : 0, 1);
+    check("rebind hover built-in not lit by other", bar->isMaximizeButtonHovered() ? 0 : 1, 1);
+}
+
 void runOptionsScenario()
 {
     // 选项类 API 的取值与边界：这些接口不依赖原生窗口，可在非显示状态下验证。
@@ -1655,6 +1834,8 @@ int main(int argc, char *argv[])
     runTitleBarScenario();
     runHoverDeleteReentrancyScenario();
     runHoverDeleteEventScenario();
+    runNativeStyleAndSetterDeleteScenario();
+    runRebindTitleBarHoverScenario();
     runOptionsScenario();
     runDialogScenario();
 

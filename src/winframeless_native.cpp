@@ -136,12 +136,18 @@ void FramelessWindow::applyNativeStyle()
     else
         newStyle &= ~static_cast<LONG_PTR>(WS_CAPTION);
 
+    QPointer<FramelessWindow> guard(this);
     if (newStyle != oldStyle) {
         SetWindowLongPtr(hwnd, GWL_STYLE, newStyle);
         SetWindowPos(hwnd, 0, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                      SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
+
+    // SWP_FRAMECHANGED 同步经子类链与 Qt 窗口过程派发消息，宿主 nativeEvent 可在
+    // 此时销毁本对象；返回后未确认存活就访问 m_aeroEnabled 等成员会读写已释放内存。
+    if (!guard || !m_owner)
+        return;
 
     const MARGINS shadow = m_aeroEnabled ? MARGINS{1, 1, 1, 1}
                                          : MARGINS{0, 0, 0, 0};
